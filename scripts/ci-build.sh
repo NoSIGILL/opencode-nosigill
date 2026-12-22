@@ -139,14 +139,17 @@ stage_helpers() {
   tar -xzf "$WORK/watcher.tar.gz" -C "$WORK/watcher" --strip-components=1
   tar -xzf "$WORK/naa.tgz" -C "$WORK/watcher/naa" --strip-components=1
   tar -xzf "$WORK/node-hdrs.tar.gz" -C "$WORK/watcher/node-h" --strip-components=3
-  # MSVC-isms MinGW GCC does not know, stripped before compiling:
-  #  - the __in SAL annotations in the two QueueUserAPC lambdas;
-  #  - _S_IFDIR (MSVC spelling) -> S_IFDIR (MinGW's sys/stat.h)
+  # MSVC-isms MinGW GCC does not know, fixed before compiling:
+  #  - the __in SAL annotations in the two QueueUserAPC lambdas (stripped);
+  #  - WatchmanBackend.cc's _WIN32 block defines S_ISDIR via _S_IFDIR, but
+  #    never includes <sys/stat.h>; on MSVC _S_IFDIR leaks in via other
+  #    headers. Make the define self-contained with the literal value
+  #    (_S_IFDIR == 0x4000, every MSVC/MinGW SDK).
   # (runs inside the package dir: the sed previously ran from whatever
   # directory the last helper build left us in)
   (cd "$WORK/watcher" \
      && sed -i 's/__in //' src/windows/WindowsBackend.cc \
-     && sed -i 's/_S_IFDIR/S_IFDIR/g' src/watchman/WatchmanBackend.cc \
+     && sed -i 's/(mode & _S_IFDIR) == _S_IFDIR/(mode \& 0040000) == 0040000/' src/watchman/WatchmanBackend.cc \
      && x86_64-w64-mingw32-g++ -shared -static-libgcc -static-libstdc++ \
      -std=c++17 -O2 -fexceptions \
      -DNAPI_DISABLE_CPP_EXCEPTIONS -DWATCHMAN -DWINDOWS -DBRUTE_FORCE \
