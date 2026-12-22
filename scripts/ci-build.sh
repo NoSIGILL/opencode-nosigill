@@ -42,11 +42,11 @@ df_h() { df -h "$PWD" | tail -n 1 | awk '{print "  disk: "$3" used, "$4" free"}'
 stage_deps() {
   log "install build dependencies"
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq >/dev/null
-  apt-get install -y -qq --no-install-recommends \
+  sudo apt-get update -qq >/dev/null
+  sudo apt-get install -y -qq --no-install-recommends \
     build-essential curl unzip zip xz-utils git python3-pip python3-venv \
     musl-tools mingw-w64 >/dev/null
-  pip3 install --quiet --break-system-packages capstone pyelftools pefile
+  pip3 install --quiet --user --break-system-packages capstone pyelftools pefile
 
   log "install rust (default x86-64 target = SSE2 floor)"
   curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.90.0 --profile minimal >/dev/null
