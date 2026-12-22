@@ -186,22 +186,36 @@ def _load_pe(binary):
     sym_off, nsyms = struct.unpack_from("<II", d, e_lfanew + 8)
 
     raw = []
-    if sym_off and nsyms:
-        strtab = d[sym_off + nsyms * 18:]
+    # A PE IMAGE usually carries no COFF symbol table (PointerToSymbolTable
+    # 0); MinGW/cargo keep one. Guard against truncated/bogus headers:
+    # unpacking past EOF here crashed the r13 helper gate with
+    # struct.error (bogus 1.7 GB offsets read as COFF records).
+    sym_table_end = sym_off + nsyms * 18
+    strtab_off = sym_table_end
+    if sym_off and nsyms and sym_table_end <= len(d) and strtab_off <= len(d):
+        strtab = d[strtab_off:]
 
         def coff_name(pos):
             rec = d[pos:pos + 18]
             if rec[0:4] != b"\x00\x00\x00\x00":
                 return rec[0:8].rstrip(b"\x00").decode("utf-8", "replace")
             off = struct.unpack_from("<I", rec, 4)[0]
+            if off >= len(strtab):
+                return ""
             end = strtab.find(b"\x00", off)
+            if end < 0:
+                return ""
             return strtab[off:end].decode("utf-8", "replace")
 
         i = 0
         while i < nsyms:
             pos = sym_off + i * 18
+            if pos + 18 > len(d):
+                break
             name = coff_name(pos)
             value, secno, typ, cls, naux = struct.unpack_from("<IhHBB", d, pos + 8)
+            if naux < 0 or naux > 20:
+                break
             if (typ >> 8) == 2 and secno > 0 and name and cls in (2, 3, 107):
                 raw.append((value, 0, name))
             i += 1 + naux
