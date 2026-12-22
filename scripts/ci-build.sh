@@ -138,7 +138,7 @@ stage_helpers() {
   rm -rf "$WORK/watcher" && mkdir -p "$WORK/watcher/naa" "$WORK/watcher/node-h"
   tar -xzf "$WORK/watcher.tar.gz" -C "$WORK/watcher" --strip-components=1
   tar -xzf "$WORK/naa.tgz" -C "$WORK/watcher/naa" --strip-components=1
-  tar -xzf "$WORK/node-hdrs.tar.gz" -C "$WORK/watcher/node-h" --strip-components=2
+  tar -xzf "$WORK/node-hdrs.tar.gz" -C "$WORK/watcher/node-h" --strip-components=3
   (cd "$WORK/watcher" && x86_64-w64-mingw32-g++ -shared -static-libgcc -static-libstdc++ \
      -std=c++17 -O2 -fexceptions \
      -DNAPI_DISABLE_CPP_EXCEPTIONS -DWATCHMAN -DWINDOWS -DBRUTE_FORCE \
