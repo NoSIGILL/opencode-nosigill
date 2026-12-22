@@ -54,6 +54,10 @@ stage_deps() {
   source "$HOME/.cargo/env"
   rustc --version
   rustup target add x86_64-unknown-linux-musl x86_64-pc-windows-gnu
+  # the PTY package pins its own toolchain via rust-toolchain.toml;
+  # its targets must be installed too or the cross build dies with E0463
+  rustup toolchain install 1.90.0 --profile minimal >/dev/null 2>&1 || true
+  rustup target add --toolchain 1.90.0 x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
 
   log "install zig $ZIG_VERSION (ghostty vt build)"
   curl -fsSL "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz" -o "$WORK/zig.tar.xz"
