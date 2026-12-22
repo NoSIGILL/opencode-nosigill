@@ -1,0 +1,95 @@
+name: build
+
+on:
+  workflow_dispatch:
+    inputs:
+      opencode_ref:
+        description: "anomalyco/opencode tag to build (tarball pin, e.g. v2.6.6)"
+        required: true
+        default: "v2.6.6"
+      release_tag:
+        description: "release tag to publish (e.g. opencode-2.6.6-nosigill.1); empty = build+verify only"
+        required: false
+        default: ""
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  OPENCODE_REF: ${{ inputs.opencode_ref || 'v2.6.6' }}
+  RELEASE_TAG: ${{ inputs.release_tag || '' }}
+
+jobs:
+  build:
+    name: build (linux-x64 + windows-x64, SSE2 floor)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90  # a clean run is ~30-40 min; fail fast instead of hanging
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build opencode CLI (SSE2 floor, bun-nosigill template)
+        env:
+          REPO_DIR: ${{ github.workspace }}
+        run: bash scripts/ci-build.sh
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: .nosigill/*.log
+          if-no-files-found: ignore
+      - name: Stage build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencode-nosigill-build
+          path: .nosigill/out/
+          if-no-files-found: error
+
+  verify-windows:
+    name: verify-windows (native smoke on windows runner)
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: opencode-nosigill-build
+          path: artifact
+      - name: Smoke (opencode.exe --version + --help)
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem "$PWD\artifact\opencode-*-windows-x64.zip" | Select-Object -First 1
+          if (-not $zip) { throw "windows zip missing" }
+          Expand-Archive -Path $zip.FullName -DestinationPath extracted -Force
+          $exe = Join-Path $PWD "extracted\opencode.exe"
+          if (-not (Test-Path $exe)) { throw "opencode.exe missing" }
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "opencode.exe --version failed ($LASTEXITCODE)" }
+          & $exe --help | Select-Object -First 6
+          if ($LASTEXITCODE -ne 0) { throw "opencode.exe --help failed ($LASTEXITCODE)" }
+
+  verify:
+    name: verify (release)
+    needs: [build, verify-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # publish the release + assets with the default token
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: opencode-nosigill-build
+          path: artifact
+      - name: Verify and publish
+        env:
+          REPO_DIR: ${{ github.workspace }}
+          ART_DIR: ${{ github.workspace }}/artifact
+        run: bash scripts/ci-verify.sh
+      - name: Stage packaged release
+        if: env.RELEASE_TAG != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencode-nosigill-release
+          path: .nosigill/release/
+          if-no-files-found: ignore

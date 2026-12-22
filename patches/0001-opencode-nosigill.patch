@@ -1,0 +1,63 @@
+# opencode-nosigill: local runtime hook, iroh opt-out, cross-build pty override
+# Applies on top of opencode v2.6.6 (anomalyco/opencode).
+#
+# 1. BUN_COMPILE_EXECUTABLE_PATH - compile against a locally supplied bun
+#    runtime instead of downloading one from the official Bun release
+#    (official templates target Nehalem/SSE4.2 or AVX2; NoSIGILL passes the
+#    SSE2 bun-nosigill build). Same hook the hardware-tested Penryn recipe
+#    (JoeJoeflyn/opencode-core2) introduced for opencode 2.1.2.
+# 2. OPENCODE_NO_IROH=1 - embed no Iroh native binding; the server treats
+#    the machine link as unavailable, exactly like the official darwin-x64
+#    builds (whose prebuilt @number0/iroh .node carries AVX2 kernels).
+# 3. OPENCODE_PTY_BIN_LINUX_X64 / OPENCODE_PTY_BIN_WINDOWS_X64 - embed
+#    locally built opencode-pty binaries (the prebuilt @opencode/pty
+#    packages require AVX2). Unlike plain OPENCODE_PTY_BIN these work for
+#    cross builds.
+--- a/packages/cli/script/build.ts	2026-12-22 09:11:34.991068821 +0000
++++ b/packages/cli/script/build.ts	2026-12-22 09:11:44.541093897 +0000
+@@ -185,9 +185,11 @@
+   // The machine link's Iroh binding: this target's native package is embedded, and a target with none (Intel Macs)
+   // gets `undefined`, which the server takes as Iroh being unavailable.
+   const irohPackage =
+-    item.os === "darwin" && item.arch === "x64"
++    process.env.OPENCODE_NO_IROH === "1"
+       ? undefined
+-      : `@number0/iroh-${item.os}-${item.arch}${item.os === "linux" ? `-${item.abi === "musl" ? "musl" : "gnu"}` : item.os === "win32" ? "-msvc" : ""}`
++      : item.os === "darwin" && item.arch === "x64"
++        ? undefined
++        : `@number0/iroh-${item.os}-${item.arch}${item.os === "linux" ? `-${item.abi === "musl" ? "musl" : "gnu"}` : item.os === "win32" ? "-msvc" : ""}`
+   const irohBindingPlugin: BunPlugin = {
+     name: "iroh-binding",
+     setup(build) {
+@@ -199,7 +201,9 @@
+   }
+   const target = targetName(item)
+   const name = target.replace(binary, "cli")
+-  const executablePath = await compileExecutable(item)
++  // NoSIGILL: build against a locally supplied bun runtime instead of
++  // downloading one from the official Bun release (which targets Nehalem+).
++  const executablePath = process.env.BUN_COMPILE_EXECUTABLE_PATH ?? (await compileExecutable(item))
+   console.log(`building ${name}`)
+   const result = await Bun.build({
+     entrypoints: ["./src/index.ts", "./src/photon-worker.ts", "./src/claude-folder-worker.ts"],
+--- a/packages/cli/script/opencode-pty.ts	2026-12-22 09:11:34.992068823 +0000
++++ b/packages/cli/script/opencode-pty.ts	2026-12-22 09:11:44.541093897 +0000
+@@ -27,8 +27,16 @@
+     .map((value) => (value === "glibc" ? "gnu" : value))
+     .join("-")
+   const name = `@opencode/pty-${suffix}`
+-  const local = process.env.OPENCODE_PTY_BIN
+-  if (local && (target.platform !== process.platform || target.arch !== process.arch))
++  // NoSIGILL: per-target override that also works for cross builds (the
++  // prebuilt @opencode/pty binaries require AVX2; NoSIGILL ships SSE2 builds).
++  const perTarget =
++    target.platform === "linux" && target.arch === "x64"
++      ? process.env.OPENCODE_PTY_BIN_LINUX_X64
++      : target.platform === "win32" && target.arch === "x64"
++        ? process.env.OPENCODE_PTY_BIN_WINDOWS_X64
++        : undefined
++  const local = perTarget ?? process.env.OPENCODE_PTY_BIN
++  if (perTarget === undefined && local && (target.platform !== process.platform || target.arch !== process.arch))
+     throw new Error("OPENCODE_PTY_BIN can only be embedded in a build for the current platform and architecture")
+   const signedRoot = process.env.OPENCODE_SIGNED_HELPERS_DIR
+   const signed =
