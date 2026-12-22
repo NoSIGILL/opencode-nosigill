@@ -1,0 +1,25 @@
+# NoSIGILL helpers allowlist — the binaries we build from source ourselves
+# (ripgrep, opencode-pty, the win32 watcher) and scan with symbol
+# attribution. These are NOT unconditional passes: entries mark
+# runtime-CPUID-dispatched SIMD kernel families whose fallback paths run on
+# plain x86-64, verified against the crates' sources.
+#
+# Entries given as `substring:<text>` match anywhere in the (possibly
+# mangled) symbol name — exact mangled names carry compiler hashes that
+# change between builds, so families are listed by crate.
+#
+# Runtime gating, verified in the sources:
+#   memchr        — is_x86_feature_detected! in memchr/memmem init; the AVX2
+#                   find_avx2/count_raw kernels are selected per-call by the
+#                   cached CPU feature flags (crate memchr, src/arch/x86_64).
+#   simdutf8      — validate_utf8_compat picks the sse42/avx2 implementation
+#                   from a CPUID-populated dispatch table with a portable
+#                   fallback (crate simdutf8, src/implementation).
+#   aho-corasick  — the Teddy packed searchers (SlimAVX2/FatAVX2) are built
+#                   via target_feature and chosen only when
+#                   is_x86_feature_detected!("avx2") (crate aho-corasick,
+#                   src/packed/teddy).
+
+substring:memchr
+substring:simdutf8
+substring:aho_corasick

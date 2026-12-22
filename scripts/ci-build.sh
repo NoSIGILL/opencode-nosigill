@@ -31,6 +31,11 @@ BUN_LINUX_SHA256="c3056c226eaef4236a6a9265c8ef966aed62e7c64956fa317841c75116bc42
 BUN_WINDOWS_SHA256="0f3d84337d984dea04fbd733931bc26ec06959361e3fb59d2c817433e97df30c"
 ZIG_VERSION="0.16.0"
 ZIG_SHA256="70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00"
+WATCHER_VERSION="v2.5.1"
+WATCHER_SHA256="8bb27ecefefeb88b6eac5358d554a93a932e4ae8518f19759c836c9c03fdb9ea"
+NODE_HEADERS_VERSION="v22.14.0"
+NODE_HEADERS_SHA256="715aedf641a024efdeeccd545ce4acdc4759155e08c32efdfe9069921fcfa86b"
+NODE_ADDON_API_SHA256="88ae03891aeb7d511f1e99f74274af146031395607991ce1d196c9666bcd6dce"
 
 WORK="${WORK:-$PWD/.nosigill}"
 REPO_DIR="${REPO_DIR:-$PWD}"
@@ -106,17 +111,45 @@ stage_helpers() {
   # packages require AVX2. Build from the monorepo source with ghostty's
   # -Dcpu=baseline (their own OPENCODE_ZIG_CPU switch) and default rustc.
   log "build opencode-pty (ghostty vt at -Dcpu=baseline, rust at x86-64)"
+  # unstripped: the ISA gate needs symbol attribution
   (cd "$WORK/src/packages/process-daemon" && \
-     PATH="$WORK/zig:$PATH" OPENCODE_ZIG_CPU=baseline \
+     PATH="$WORK/zig:$PATH" OPENCODE_ZIG_CPU=baseline CARGO_PROFILE_RELEASE_STRIP=false \
      cargo build --release --locked --target x86_64-unknown-linux-gnu \
      > "$WORK/build-pty-linux.log" 2>&1) || { tail -40 "$WORK/build-pty-linux.log" >&2; die "linux pty build failed"; }
   (cd "$WORK/src/packages/process-daemon" && \
-     PATH="$WORK/zig:$PATH" OPENCODE_ZIG_CPU=baseline \
+     PATH="$WORK/zig:$PATH" OPENCODE_ZIG_CPU=baseline CARGO_PROFILE_RELEASE_STRIP=false \
      cargo build --release --locked --target x86_64-pc-windows-gnu \
      > "$WORK/build-pty-win.log" 2>&1) || { tail -40 "$WORK/build-pty-win.log" >&2; die "windows pty build failed"; }
   pty_linux="$WORK/src/packages/process-daemon/target/x86_64-unknown-linux-gnu/release/opencode-pty"
   pty_win="$WORK/src/packages/process-daemon/target/x86_64-pc-windows-gnu/release/opencode-pty.exe"
   ls -la "$pty_linux" "$pty_win"
+
+  # @parcel/watcher: the linux prebuilt scans clean, but the win32-x64 npm
+  # prebuilt is AVX/SSE4-compiled (192 AVX insns in real functions — vxorps/
+  # vzeroupper patterns, roundpd, pcmpestrm); rebuild it from source with
+  # MinGW (default x86-64 = SSE2)
+  log "build @parcel/watcher $WATCHER_VERSION for win32-x64 from source"
+  curl -fsSL "https://github.com/parcel-bundler/watcher/archive/refs/tags/$WATCHER_VERSION.tar.gz" -o "$WORK/watcher.tar.gz"
+  echo "$WATCHER_SHA256  $WORK/watcher.tar.gz" | sha256sum --check --quiet || die "watcher source checksum mismatch"
+  curl -fsSL "https://nodejs.org/dist/$NODE_HEADERS_VERSION/node-$NODE_HEADERS_VERSION-headers.tar.gz" -o "$WORK/node-hdrs.tar.gz"
+  echo "$NODE_HEADERS_SHA256  $WORK/node-hdrs.tar.gz" | sha256sum --check --quiet || die "node headers checksum mismatch"
+  curl -fsSL "https://registry.npmjs.org/node-addon-api/-/node-addon-api-8.1.0.tgz" -o "$WORK/naa.tgz"
+  echo "$NODE_ADDON_API_SHA256  $WORK/naa.tgz" | sha256sum --check --quiet || die "node-addon-api checksum mismatch"
+  rm -rf "$WORK/watcher" && mkdir -p "$WORK/watcher/naa" "$WORK/watcher/node-h"
+  tar -xzf "$WORK/watcher.tar.gz" -C "$WORK/watcher" --strip-components=1
+  tar -xzf "$WORK/naa.tgz" -C "$WORK/watcher/naa" --strip-components=1
+  tar -xzf "$WORK/node-hdrs.tar.gz" -C "$WORK/watcher/node-h" --strip-components=2
+  (cd "$WORK/watcher" && x86_64-w64-mingw32-g++ -shared -static-libgcc -static-libstdc++ \
+     -std=c++17 -O2 -fexceptions \
+     -DNAPI_DISABLE_CPP_EXCEPTIONS -DWATCHMAN -DWINDOWS -DBRUTE_FORCE \
+     -I naa -I node-h \
+     src/binding.cc src/Watcher.cc src/Backend.cc src/DirTree.cc src/Glob.cc src/Debounce.cc \
+     src/watchman/BSER.cc src/watchman/WatchmanBackend.cc src/shared/BruteForceBackend.cc \
+     src/windows/WindowsBackend.cc src/windows/win_utils.cc \
+     -o watcher.node > "$WORK/build-watcher-win.log" 2>&1) \
+    || { tail -40 "$WORK/build-watcher-win.log" >&2; die "win32 watcher build failed"; }
+  watcher_win="$WORK/watcher/watcher.node"
+  ls -la "$watcher_win"
   df_h
 }
 
@@ -150,6 +183,20 @@ stage_workspace() {
     || { tail -40 "$WORK/bun-install.log" >&2; die "bun install failed"; }
   tail -3 "$WORK/bun-install.log"
 
+  log "pre-place the SSE2 win32 watcher package (build.ts runs with --skip-install)"
+  local wdir="$src/node_modules/@parcel/watcher-win32-x64"
+  mkdir -p "$wdir"
+  cp "$watcher_win" "$wdir/watcher.node"
+  cat > "$wdir/package.json" <<WPKG
+{
+  "name": "@parcel/watcher-win32-x64",
+  "version": "2.5.1",
+  "main": "watcher.node",
+  "os": ["win32"],
+  "cpu": ["x64"]
+}
+WPKG
+
   log "pre-place the SSE2 ripgrep into the build cache (resolver uses it as-is)"
   local rgc="$src/packages/cli/.cache/ripgrep/$RIPGREP_VERSION-x86_64-unknown-linux-musl/ripgrep-$RIPGREP_VERSION-x86_64-unknown-linux-musl"
   mkdir -p "$rgc" && cp "$rg_linux" "$rgc/rg"
@@ -159,23 +206,24 @@ stage_workspace() {
 }
 
 stage_helpers_isa_gate() {
-  log "ISA gate: embedded helpers must be SSE2-clean (no allowlist — they are ours)"
-  local f
-  for f in "$rg_linux" "$rg_win" "$pty_linux" "$pty_win"; do
-    case "$f" in
-      *.exe) python3 ${REPO_DIR}/tools/scan_pe_isa.py "$f" | tee "$WORK/isa-$(basename "$f").txt" ;;
-      *)      python3 ${REPO_DIR}/tools/check_isa.py "$f" --allow "TZCNT/LZCNT,XGETBV" \
-                 | tee "$WORK/isa-$(basename "$f").txt" ;;
-    esac
-  done || die "ISA floor violations in embedded helpers (see .nosigill/isa-*.txt)"
+  log "ISA gate: every helper scanned against the SSE2 floor (check_isa handles ELF and PE)"
+  local f fail=0
+  for f in "$rg_linux" "$rg_win" "$pty_linux" "$pty_win" "$watcher_win"; do
+    python3 -u ${REPO_DIR}/tools/check_isa.py "$f" \
+      --allowlist ${REPO_DIR}/allowlist/allowlist-helpers-x64.txt \
+      --allow "TZCNT/LZCNT,XGETBV" --max-shown 60 \
+      --json "$WORK/isa-$(basename "$f").json" \
+      > "$WORK/isa-$(basename "$f").txt" 2>&1 || fail=1
+    tail -4 "$WORK/isa-$(basename "$f").txt"
+  done
+  [ $fail -eq 0 ] || die "ISA floor violations in helpers (see .nosigill/isa-*.txt above)"
 
-  log "ISA gate: prebuilt @parcel/watcher addons (embedded via bun --compile)"
-  python3 ${REPO_DIR}/tools/check_isa.py \
-    "$WORK/src/packages/cli/node_modules/@parcel/watcher-linux-x64-glibc/watcher.node" \
-    --allow "TZCNT/LZCNT,XGETBV" | tee "$WORK/isa-watcher-linux.txt"
-  python3 ${REPO_DIR}/tools/scan_pe_isa.py \
-    "$WORK/src/packages/cli/node_modules/@parcel/watcher-win32-x64/watcher.node" \
-    | tee "$WORK/isa-watcher-win.txt"
+  log "ISA gate: prebuilt linux @parcel/watcher addon (embedded via bun --compile)"
+  local wl
+  wl=$(find "$WORK/src" -path "*@parcel/watcher-linux-x64-glibc/watcher.node" | head -1)
+  [ -n "$wl" ] || die "linux watcher.node not found in node_modules"
+  python3 -u ${REPO_DIR}/tools/check_isa.py "$wl" \
+    --allow "TZCNT/LZCNT,XGETBV" --max-shown 60 | tee "$WORK/isa-watcher-linux.txt"
   df_h
 }
 
@@ -192,14 +240,14 @@ stage_build() {
   unset OPENCODE_SIGNED_HELPERS_DIR OPENCODE_WEB_DIR BUN_COMPILE_RELEASE OPENCODE_MODELS_SNAPSHOT || true
 
   log "build the linux-x64 CLI (template: bun-nosigill 1.5.0 SSE2)"
-  OPENCODE_TARGET=linux-x64 bun script/build.ts --skip-web-ui \
+  OPENCODE_TARGET=linux-x64 bun script/build.ts --skip-web-ui --skip-install \
     > "$WORK/build-cli-linux.log" 2>&1 \
     || { tail -60 "$WORK/build-cli-linux.log" >&2; die "linux CLI build failed"; }
   tail -4 "$WORK/build-cli-linux.log"
 
   log "build the windows-x64 CLI (cross; template: bun-nosigill 1.5.0 SSE2)"
   BUN_COMPILE_EXECUTABLE_PATH="$WORK/bun-windows/bun.exe" \
-    OPENCODE_TARGET=windows-x64 bun script/build.ts --skip-web-ui \
+    OPENCODE_TARGET=windows-x64 bun script/build.ts --skip-web-ui --skip-install \
     > "$WORK/build-cli-windows.log" 2>&1 \
     || { tail -60 "$WORK/build-cli-windows.log" >&2; die "windows CLI build failed"; }
   tail -4 "$WORK/build-cli-windows.log"

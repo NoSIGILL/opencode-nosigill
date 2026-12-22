@@ -23,6 +23,7 @@ import argparse
 import bisect
 import json
 import multiprocessing
+import re
 import sys
 from collections import defaultdict
 
@@ -78,6 +79,33 @@ FEATURES = {
 # Mnemonics that start with 'v' but are NOT VEX-encoded.
 V_EXCEPTIONS = {"verr", "verw"}
 
+# GCC's IPA clones (LTO / -O3) and LLVM's pass-ordering clones rename symbols
+# with suffixes that stay in the ELF/COFF name: HUF_..._bmi2.lto_priv.0,
+# ZSTD_..._bmi2.constprop.0, foo.isra.3, ...teddy_x86_64...new_unchecked.llvm.42.
+# The allowlist carries source-level names, so both sides are normalized by
+# stripping the clone tags before comparison.
+CLONE_RE = re.compile(
+    r"\.(?:lto_priv|constprop|isra|part|univ|llvm)\.\d+$"
+    r"|\.cold$")
+
+
+def _base_name(sym):
+    return CLONE_RE.sub("", sym)
+
+
+# allowlist entries given as `substring:<text>`: the symbol matches when the
+# text occurs anywhere in its (mangled) name. Used for helper binaries built
+# from Rust, where runtime-CPUID-gated SIMD kernels live in whole crates
+# (memchr, simdutf8, aho-corasick's Teddy) and exact mangled names carry
+# compiler hashes that change between builds.
+SUBSTRINGS = frozenset()
+
+
+def _allowed(name, allowlist):
+    if _base_name(name) in allowlist:
+        return True
+    return any(s in name for s in SUBSTRINGS)
+
 GPR64 = ({f"r{n}" for n in range(8, 16)}
          | {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp"})
 
@@ -108,6 +136,21 @@ def classify(mnemonic, first_operand):
     return None
 
 
+def _build_table(raw):
+    """Sorted (addr, end, name) + parallel start list from raw (addr,size,name)
+    entries; zero-size symbols borrow the distance to the next start."""
+    raw = [t for t in raw if t[1] > 0 or t[0] not in {a for a, sz, n in raw if sz > 0}]
+    raw.sort(key=lambda t: (t[0], -t[1]))
+    syms, starts = [], []
+    for i, (addr, size, name) in enumerate(raw):
+        if size == 0:
+            nxt = raw[i + 1][0] if i + 1 < len(raw) else 1 << 62
+            size = max(nxt - addr, 1)
+        syms.append((addr, addr + size, name))
+        starts.append(addr)
+    return syms, starts
+
+
 def load_symbols(elf):
     """Sorted (addr, end, name) table from .symtab, falling back to .dynsym."""
     for section_name in (".symtab", ".dynsym"):
@@ -124,24 +167,64 @@ def load_symbols(elf):
                 raw.append((s["st_value"], s["st_size"], s.name))
             if not raw:
                 continue
-            raw.sort(key=lambda t: (t[0], -t[1]))
-            # Aliases (zero-size STT_NOTYPE like ipint_*_validate or
-            # __-prefixed BoringSSL twins) share the address of the real
-            # sized function; keep the sized entry so attribution (and the
-            # allowlist) sees the canonical name.
-            sized = {a for a, sz, n in raw if sz > 0}
-            raw = [t for t in raw if t[1] > 0 or t[0] not in sized]
-            syms, starts = [], []
-            for i, (addr, size, name) in enumerate(raw):
-                if size == 0:
-                    nxt = raw[i + 1][0] if i + 1 < len(raw) else 1 << 62
-                    size = max(nxt - addr, 1)
-                syms.append((addr, addr + size, name))
-                starts.append(addr)
-            return syms, starts
+            return _build_table(raw)
         except Exception:
             continue
     return [], []
+
+
+def _load_pe(binary):
+    """Sections + COFF symbol table of a PE32+ image, in the same shape the
+    ELF path produces. Works for MinGW-built exes/dlls whose symbol table
+    cargo leaves in the file (COFF entries: value = image RVA)."""
+    import struct
+
+    import pefile  # pip install pefile
+    pe = pefile.PE(binary, fast_load=True)
+    d = open(binary, "rb").read()
+    e_lfanew = struct.unpack_from("<I", d, 0x3C)[0]
+    sym_off, nsyms = struct.unpack_from("<II", d, e_lfanew + 8)
+
+    raw = []
+    if sym_off and nsyms:
+        strtab = d[sym_off + nsyms * 18:]
+
+        def coff_name(pos):
+            rec = d[pos:pos + 18]
+            if rec[0:4] != b"\x00\x00\x00\x00":
+                return rec[0:8].rstrip(b"\x00").decode("utf-8", "replace")
+            off = struct.unpack_from("<I", rec, 4)[0]
+            end = strtab.find(b"\x00", off)
+            return strtab[off:end].decode("utf-8", "replace")
+
+        i = 0
+        while i < nsyms:
+            pos = sym_off + i * 18
+            name = coff_name(pos)
+            value, secno, typ, cls, naux = struct.unpack_from("<IhHBB", d, pos + 8)
+            if (typ >> 8) == 2 and secno > 0 and name and cls in (2, 3, 107):
+                raw.append((value, 0, name))
+            i += 1 + naux
+    syms, starts = _build_table(raw)
+    sys.stderr.write(f"[isa] {binary}: {len(syms)} COFF symbols loaded\n")
+    sys.stderr.flush()
+
+    for sec in pe.sections:
+        if not (sec.Characteristics & 0x20000000):  # IMAGE_SCN_MEM_EXECUTE
+            continue
+        size = min(sec.Misc_VirtualSize, sec.SizeOfRawData) or sec.SizeOfRawData
+        data = d[sec.PointerToRawData:sec.PointerToRawData + size]
+        if data:
+            SECTIONS.append({
+                "data": data,
+                "addr": sec.VirtualAddress,
+                "syms": syms,
+                "starts": starts,
+            })
+    if pe.FILE_HEADER.Machine != 0x8664:
+        sys.stderr.write("not an x86-64 PE\n")
+        return False
+    return True
 
 
 # ───────────────────────── parallel scan ─────────────────────────
@@ -277,28 +360,34 @@ def make_jobs(chunk_target=6 << 20):
 
 def scan(binary, allow, allowlist, max_shown, jobs_n):
     with open(binary, "rb") as fh:
-        elf = ELFFile(fh)
-        if elf.header["e_machine"] != "EM_X86_64":
-            sys.stderr.write("not an x86-64 ELF\n")
+        magic = fh.read(2)
+    if magic == b"MZ":
+        if not _load_pe(binary):
             return None, 2
-        # once, not per section: a 159 MB editor carries ~800k symbols and
-        # pyelftools parses them at ~25 us each — per-section reloads alone
-        # cost minutes
-        syms, starts = load_symbols(elf)
-        sys.stderr.write(f"[isa] {binary}: {len(syms)} symbols loaded\n")
-        sys.stderr.flush()
-        for section in elf.iter_sections():
-            if not (section["sh_flags"] & 0x4) or not (section["sh_flags"] & 0x2):
-                continue  # need SHF_EXECINSTR + SHF_ALLOC
-            data = section.data()
-            if not data:
-                continue
-            SECTIONS.append({
-                "data": data,
-                "addr": section["sh_addr"],
-                "syms": syms,
-                "starts": starts,
-            })
+    else:
+        with open(binary, "rb") as fh:
+            elf = ELFFile(fh)
+            if elf.header["e_machine"] != "EM_X86_64":
+                sys.stderr.write("not an x86-64 ELF\n")
+                return None, 2
+            # once, not per section: a 159 MB editor carries ~800k symbols and
+            # pyelftools parses them at ~25 us each — per-section reloads alone
+            # cost minutes
+            syms, starts = load_symbols(elf)
+            sys.stderr.write(f"[isa] {binary}: {len(syms)} symbols loaded\n")
+            sys.stderr.flush()
+            for section in elf.iter_sections():
+                if not (section["sh_flags"] & 0x4) or not (section["sh_flags"] & 0x2):
+                    continue  # need SHF_EXECINSTR + SHF_ALLOC
+                data = section.data()
+                if not data:
+                    continue
+                SECTIONS.append({
+                    "data": data,
+                    "addr": section["sh_addr"],
+                    "syms": syms,
+                    "starts": starts,
+                })
 
     global ALLOW
     ALLOW = frozenset(allow)
@@ -341,7 +430,9 @@ def scan(binary, allow, allowlist, max_shown, jobs_n):
             for sym in list(hits[feat]):
                 rng = by_name.get(sym)
                 group = twins.get(rng, [sym]) if rng else [sym]
-                if any(n in allowlist for n in group):
+                # clone suffixes (foo.lto_priv.0) and ICF twins both resolve
+                # to source-level names for the allowlist lookup
+                if any(_allowed(n, allowlist) for n in group):
                     notes[feat][sym] += hits[feat].pop(sym)
             if not hits[feat]:
                 del hits[feat]  # empty feature buckets must not count as violations
@@ -382,13 +473,20 @@ def main():
                     help="worker processes (default: all cores)")
     args = ap.parse_args()
     allow = {f.strip() for f in args.allow.split(",") if f.strip()}
-    allowlist = set()
+    allowlist, subs = set(), set()
     if args.allowlist:
         with open(args.allowlist) as fh:
             for line in fh:
                 line = line.split("#", 1)[0].strip()
-                if line:
-                    allowlist.add(line.split()[0])
+                if not line:
+                    continue
+                entry = line.split()[0]
+                if entry.startswith("substring:"):
+                    subs.add(entry[len("substring:"):])
+                else:
+                    allowlist.add(_base_name(entry))
+    global SUBSTRINGS
+    SUBSTRINGS = frozenset(subs)
 
     report, code = scan(args.binary, allow, allowlist, args.max_shown, args.jobs)
     if report is None:
