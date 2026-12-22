@@ -232,15 +232,24 @@ WPKG
 stage_helpers_isa_gate() {
   log "ISA gate: every helper scanned against the SSE2 floor (check_isa handles ELF and PE)"
   local f fail=0
+  local failed=""
   for f in "$rg_linux" "$rg_win" "$pty_linux" "$pty_win" "$watcher_win"; do
-    python3 -u ${REPO_DIR}/tools/check_isa.py "$f" \
-      --allowlist ${REPO_DIR}/allowlist/allowlist-helpers-x64.txt \
-      --allow "TZCNT/LZCNT,XGETBV" --max-shown 60 \
-      --json "$WORK/isa-$(basename "$f").json" \
-      > "$WORK/isa-$(basename "$f").txt" 2>&1 || fail=1
-    tail -4 "$WORK/isa-$(basename "$f").txt"
+    local tag
+    tag=$(basename "$f")
+    if python3 -u ${REPO_DIR}/tools/check_isa.py "$f" \
+        --allowlist ${REPO_DIR}/allowlist/allowlist-helpers-x64.txt \
+        --allow "TZCNT/LZCNT,XGETBV" --max-shown 60 \
+        --json "$WORK/isa-$tag.json" \
+        > "$WORK/isa-$tag.txt" 2>&1; then
+      tail -4 "$WORK/isa-$tag.txt"
+    else
+      fail=1
+      failed="$failed $tag"
+      # print the WHOLE section: the violations live above the last lines
+      cat "$WORK/isa-$tag.txt"
+    fi
   done
-  [ $fail -eq 0 ] || die "ISA floor violations in helpers (see .nosigill/isa-*.txt above)"
+  [ $fail -eq 0 ] || die "ISA floor violations in:$failed (reports in .nosigill/isa-*.txt)"
 
   log "ISA gate: prebuilt linux @parcel/watcher addon (embedded via bun --compile)"
   local wl

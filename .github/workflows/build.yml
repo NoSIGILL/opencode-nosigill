@@ -40,6 +40,7 @@ jobs:
             .nosigill/*.log
             .nosigill/*.txt
             .nosigill/*.json
+            .nosigill/isa-*
           if-no-files-found: ignore
       - name: Stage build artifact
         uses: actions/upload-artifact@v4
