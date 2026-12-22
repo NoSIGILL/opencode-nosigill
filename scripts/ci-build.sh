@@ -140,9 +140,10 @@ stage_helpers() {
   tar -xzf "$WORK/naa.tgz" -C "$WORK/watcher/naa" --strip-components=1
   tar -xzf "$WORK/node-hdrs.tar.gz" -C "$WORK/watcher/node-h" --strip-components=3
   # MSVC SAL annotations in the two QueueUserAPC lambdas are documentation
-  # only; MinGW GCC does not know them — strip before compiling
-  sed -i 's/__in //' src/windows/WindowsBackend.cc
-  (cd "$WORK/watcher" && x86_64-w64-mingw32-g++ -shared -static-libgcc -static-libstdc++ \
+  # only; MinGW GCC does not know them — strip before compiling.
+  # (runs inside the package dir: the sed previously ran from whatever
+  # directory the last helper build left us in)
+  (cd "$WORK/watcher" && sed -i 's/__in //' src/windows/WindowsBackend.cc      && x86_64-w64-mingw32-g++ -shared -static-libgcc -static-libstdc++ \
      -std=c++17 -O2 -fexceptions \
      -DNAPI_DISABLE_CPP_EXCEPTIONS -DWATCHMAN -DWINDOWS -DBRUTE_FORCE \
      -I naa -I node-h \
