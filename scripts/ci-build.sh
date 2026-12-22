@@ -280,7 +280,12 @@ stage_package() {
 
   (cd dist/cli-linux-x64/bin && tar -czf "$out/opencode-$OPENCODE_VERSION-linux-x64.tar.gz" opencode)
   (cd dist/cli-windows-x64/bin && zip -q "$out/opencode-$OPENCODE_VERSION-windows-x64.zip" opencode.exe)
-  for f in "$out"/opencode-*; do sha256sum "$f" > "$f.sha256"; done
+  # basename-only checksums: the verify job checks them from the unpacked
+  # artifact root, not from this staging tree
+  (cd "$out" && for f in opencode-*; do
+     [ "$f" = "${f%.sha256}" ] || continue
+     sha256sum "$f" > "$f.sha256"
+   done)
 
   cp "$WORK"/isa-*.txt "$WORK"/cmp-*.txt "$out/" 2>/dev/null || true
   cp "$WORK"/build-*.log "$out/" || true
