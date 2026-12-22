@@ -92,7 +92,7 @@ stage_bun() {
   # (node or bun, i.e. the compiled opencode.exe) resolves the imports
   # when it dlopens the addon.
   log "generate the napi import library from bun.exe exports"
-  python3 - ${REPO_DIR}/tools/gen_def_from_pe.py "$WORK/bun-windows/bun.exe" > "$WORK/node-napi.def"
+  python3 ${REPO_DIR}/tools/gen_def_from_pe.py "$WORK/bun-windows/bun.exe" > "$WORK/node-napi.def"
   grep -c "^napi_" "$WORK/node-napi.def" || die "no napi exports found in bun.exe"
   x86_64-w64-mingw32-dlltool --input-def "$WORK/node-napi.def" \
     --output-lib "$WORK/node-napi.lib" || die "dlltool failed"
