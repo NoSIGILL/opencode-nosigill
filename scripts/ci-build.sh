@@ -84,6 +84,18 @@ stage_bun() {
   python3 -c "import zipfile; zipfile.ZipFile('$WORK/bun-windows.zip').extractall('$WORK/bun-windows')"
   "$WORK/bun-linux/bun" --version
   "$WORK/bun-linux/bun" --version | grep -qx "1.5.0" || die "unexpected bun version"
+
+  # Import library for the win32 watcher addon: the addon calls the napi_*
+  # API, which the host process exports (node.exe and bun.exe export the
+  # identical 145 napi symbols — verified with objdump on both). The
+  # upstream prebuilt links against node.exe the same way; the host
+  # (node or bun, i.e. the compiled opencode.exe) resolves the imports
+  # when it dlopens the addon.
+  log "generate the napi import library from bun.exe exports"
+  python3 - ${REPO_DIR}/tools/gen_def_from_pe.py "$WORK/bun-windows/bun.exe" > "$WORK/node-napi.def"
+  grep -c "^napi_" "$WORK/node-napi.def" || die "no napi exports found in bun.exe"
+  x86_64-w64-mingw32-dlltool --input-def "$WORK/node-napi.def" \
+    --output-lib "$WORK/node-napi.lib" || die "dlltool failed"
   df_h
 }
 
@@ -157,6 +169,7 @@ stage_helpers() {
      src/binding.cc src/Watcher.cc src/Backend.cc src/DirTree.cc src/Glob.cc src/Debounce.cc \
      src/watchman/BSER.cc src/watchman/WatchmanBackend.cc src/shared/BruteForceBackend.cc \
      src/windows/WindowsBackend.cc src/windows/win_utils.cc \
+     "$WORK/node-napi.lib" \
      -o watcher.node > "$WORK/build-watcher-win.log" 2>&1) \
     || { tail -40 "$WORK/build-watcher-win.log" >&2; die "win32 watcher build failed"; }
   watcher_win="$WORK/watcher/watcher.node"
