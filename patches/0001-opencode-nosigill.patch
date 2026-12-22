@@ -61,3 +61,16 @@
      throw new Error("OPENCODE_PTY_BIN can only be embedded in a build for the current platform and architecture")
    const signedRoot = process.env.OPENCODE_SIGNED_HELPERS_DIR
    const signed =
+--- a/packages/process-daemon/build.rs	2026-12-22 09:17:10.422991777 +0000
++++ b/packages/process-daemon/build.rs	2026-12-22 09:17:10.434991810 +0000
+@@ -114,6 +114,10 @@
+             "aarch64-apple-darwin" => "aarch64-macos",
+             "x86_64-pc-windows-msvc" => "x86_64-windows-msvc",
+             "aarch64-pc-windows-msvc" => "aarch64-windows-msvc",
++            // NoSIGILL: cross-build the PTY from Linux with MinGW instead of
++            // MSVC (zig knows the windows-gnu target; rustc links with
++            // x86_64-w64-mingw32-gcc)
++            "x86_64-pc-windows-gnu" => "x86_64-windows-gnu",
+             _ => panic!("unsupported Ghostty target: {target}"),
+         };
+         build.arg(format!("-Dtarget={zig_target}"));
