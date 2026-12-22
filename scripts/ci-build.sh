@@ -49,7 +49,7 @@ stage_deps() {
   pip3 install --quiet --user --break-system-packages capstone pyelftools pefile
 
   log "install rust (default x86-64 target = SSE2 floor)"
-  curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.90.0 --profile minimal >/dev/null
+  curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal >/dev/null
   # shellcheck disable=SC1091
   source "$HOME/.cargo/env"
   rustc --version
@@ -181,6 +181,7 @@ stage_build() {
   export OPENCODE_CHANNEL="$OPENCODE_CHANNEL" OPENCODE_VERSION="$OPENCODE_VERSION"
   export BUN_COMPILE_EXECUTABLE_PATH="$WORK/bun-linux/bun"
   export OPENCODE_NO_IROH=1
+  export OPENCODE_NO_FFF=1
   export OPENCODE_PTY_BIN_LINUX_X64="$pty_linux"
   export OPENCODE_PTY_BIN_WINDOWS_X64="$pty_win"
   # unset anything the upstream release pipeline would set

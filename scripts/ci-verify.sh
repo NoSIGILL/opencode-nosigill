@@ -74,9 +74,10 @@ Also rebuilt at the same floor (the shipped prebuilts need AVX2):
 * **ripgrep 16.0.0** from source (the official release binary requires
   AVX2) — the embedded file-search backend.
 
-The Iroh machine-link binding is not embedded (same as the official
-darwin-x64 builds; opencode treats it as unavailable). `@parcel/watcher`
-addons are the upstream prebuilts — scanned clean against the floor.
+The Iroh machine-link binding and the fff file-finder native are not
+embedded (same graceful fallbacks the official darwin-x64 / workerd
+builds use; their prebuilts require AVX2). `@parcel/watcher` addons are
+the upstream prebuilts — scanned clean against the floor.
 The embedded web dashboard bundle is the headless variant
 (`--skip-web-ui`); everything else matches upstream {upstream}.
 
