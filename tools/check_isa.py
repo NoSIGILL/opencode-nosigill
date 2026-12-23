@@ -434,7 +434,7 @@ def scan(binary, allow, allowlist, max_shown, jobs_n):
     # functions (e.g. simdutf's convert_valid_* onto convert_*): the ELF
     # keeps every name pointing at the same bytes. If ANY folded twin is
     # allowlisted, the whole group is.
-    if allowlist:
+    if allowlist or SUBSTRINGS:
         by_name, twins = {}, defaultdict(list)
         for sec in SECTIONS:
             for addr, end, name in sec["syms"]:
