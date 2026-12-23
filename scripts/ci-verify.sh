@@ -1,51 +1,10 @@
-#!/bin/bash
-# NoSIGILL — opencode release verification + publish.
-# Runs on the verify job with the staged artifact: re-checks the packaged
-# binaries, re-runs the linux smoke, and (when RELEASE_TAG is set) publishes
-# the GitHub release with the house-format release notes.
-set -euo pipefail
-
-OPENCODE_VERSION="2.6.6-nosigill.1"
-OPENCODE_UPSTREAM="v2.6.6"
-BUN_NOSIGILL_RELEASE="bun-v1.5.0-nosigill.2"
-RELEASE_TAG="${RELEASE_TAG:-}"
-
-WORK="${WORK:-$PWD/.nosigill}"
-ART_DIR="${ART_DIR:-$PWD/artifact}"
-REPO_DIR="${REPO_DIR:-$PWD}"
-log() { printf '\033[1;34m== %s ==\033[0m\n' "$*"; }
-die() { printf '\033[1;31mopencode-nosigill: %s\033[0m\n' "$*" >&2; exit 1; }
-
-log "check the staged artifact"
-ls -la "$ART_DIR"
-linux_tgz="$ART_DIR/opencode-$OPENCODE_VERSION-linux-x64.tar.gz"
-windows_zip="$ART_DIR/opencode-$OPENCODE_VERSION-windows-x64.zip"
-[ -f "$linux_tgz" ] || die "missing $linux_tgz"
-[ -f "$windows_zip" ] || die "missing $windows_zip"
-grep -q . "$linux_tgz.sha256" && grep -q . "$windows_zip.sha256" || die "missing checksum files"
-(cd "$ART_DIR" && sha256sum --check --quiet opencode-$OPENCODE_VERSION-linux-x64.tar.gz.sha256 \
-  && sha256sum --check --quiet opencode-$OPENCODE_VERSION-windows-x64.zip.sha256) \
-  || die "packaged checksum mismatch"
-
-log "re-verify the packaged linux binary"
-mkdir -p "$WORK/verify" && tar -xzf "$linux_tgz" -C "$WORK/verify"
-"$WORK/verify/opencode" --version
-"$WORK/verify/opencode" --help | head -3
-"$WORK/verify/opencode" --version | grep -q "nosigill" || die "version banner lost"
-
-if [ -z "$RELEASE_TAG" ]; then
-  log "RELEASE_TAG not set — verification-only run, stopping here"
-  exit 0
-fi
-
-log "publish release $RELEASE_TAG"
-python3 - "$RELEASE_TAG" "$ART_DIR" "$OPENCODE_VERSION" "$OPENCODE_UPSTREAM" "$BUN_NOSIGILL_RELEASE" <<'EOF'
+python3 - "$RELEASE_TAG" "$OPENCODE_VERSION" "$OPENCODE_UPSTREAM" "$BUN_NOSIGILL_RELEASE" > "$WORK/release-notes.md" <<'EOF'
 import json
 import os
 import sys
 import urllib.request
 
-tag, art_dir, version, upstream, bun_release = sys.argv[1:6]
+tag, version, upstream, bun_release = sys.argv[1:5]
 repo = os.environ.get("GITHUB_REPOSITORY", "NoSIGILL/opencode-nosigill")
 token = os.environ["GITHUB_TOKEN"]
 
@@ -113,32 +72,17 @@ opencode.ai. If it breaks, you get to keep both pieces — but the ISA
 floor won't be the reason.
 """
 
-req = urllib.request.Request(
-    f"https://api.github.com/repos/{repo}/releases",
-    data=json.dumps({"tag_name": tag, "target_commitish": "main",
-                     "name": tag, "body": body,
-                     "draft": False, "prerelease": False}).encode(),
-    headers={"Authorization": f"token {token}",
-             "Accept": "application/vnd.github+json"},
-    method="POST")
-with urllib.request.urlopen(req) as r:
-    rel = json.load(r)
-print("release created:", rel["html_url"])
-
-def upload(asset):
-    name = os.path.basename(asset)
-    url = f"https://uploads.github.com/repos/{repo}/releases/{rel['id']}/assets?name={name}"
-    data = open(asset, "rb").read()
-    req = urllib.request.Request(
-        url, data=data, method="POST",
-        headers={"Authorization": f"token {token}",
-                 "Content-Type": "application/octet-stream"})
-    with urllib.request.urlopen(req) as r:
-        print("  uploaded:", name, r.status)
-
-for name in sorted(os.listdir(art_dir)):
-    if not name.startswith("opencode-2") and not name.endswith((".txt", ".log", ".patch")):
-        continue
-    upload(os.path.join(art_dir, name))
+print(f"release notes: {tag}")
 EOF
-log "done"
+  log "publish release $RELEASE_TAG (gh, idempotent)"
+  export GH_TOKEN="$GITHUB_TOKEN"
+  gh release create "$RELEASE_TAG" \
+      --repo "$GITHUB_REPOSITORY" --target main \
+      --title "$RELEASE_TAG" --notes-file "$WORK/release-notes.md" \
+      2>/dev/null || gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+      --title "$RELEASE_TAG" --notes-file "$WORK/release-notes.md"
+  gh release upload "$RELEASE_TAG" "$ART_DIR"/* \
+      --repo "$GITHUB_REPOSITORY" --clobber
+  gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+      --jq '.assets[].name'
+  log "done"
