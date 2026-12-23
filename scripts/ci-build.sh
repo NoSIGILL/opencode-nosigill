@@ -134,7 +134,7 @@ stage_helpers() {
      > "$WORK/build-pty-linux.log" 2>&1) || { tail -40 "$WORK/build-pty-linux.log" >&2; die "linux pty build failed"; }
   (cd "$WORK/src/packages/process-daemon" && \
      PATH="$WORK/zig:$PATH" OPENCODE_ZIG_CPU=baseline CARGO_PROFILE_RELEASE_STRIP=false \
-     cargo rustc --release --locked --target x86_64-pc-windows-gnu \
+     cargo rustc --release --locked --target x86_64-pc-windows-gnu --package opencode-pty --bin opencode-pty \
      -- -C link-arg=-Wl,-Map,"$WORK/pty-win.map" \
      > "$WORK/build-pty-win.log" 2>&1) || { tail -40 "$WORK/build-pty-win.log" >&2; die "windows pty build failed"; }
   cp -f "$WORK/pty-win.map" "$WORK/src/packages/process-daemon/target/x86_64-pc-windows-gnu/release/opencode-pty.exe.map" || true
