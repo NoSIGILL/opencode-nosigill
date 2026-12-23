@@ -104,6 +104,7 @@ jobs:
         env:
           REPO_DIR: ${{ github.workspace }}
           ART_DIR: ${{ github.workspace }}/artifact
+          GITHUB_TOKEN: ${{ github.token }}
         run: bash scripts/ci-verify.sh
       - name: Stage packaged release
         if: env.RELEASE_TAG != ''
