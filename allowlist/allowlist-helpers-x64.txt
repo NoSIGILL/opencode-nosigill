@@ -46,3 +46,16 @@ substring:rand_chacha
 substring:sha2
 substring:sha256
 substring:simdutf
+
+# r17 — the last ELF residue, both runtime-dispatched (verified):
+#   ghostty vt.cpp — built with hwy/foreach_target.h (highway's
+#                   per-target namespaces: N_AVX2/N_SSE4 etc.); the
+#                   entry point is selected at runtime by highway's
+#                   SupportedTargets/CPUID table with a baseline
+#                   fallback (src/simd/vt.cpp, codepoint_width.cpp).
+#   core core_arch — __mm256_loadu_si256 is the AVX load intrinsic
+#                   inlined into the *dispatching* wrapper of the
+#                   memchr/simdutf8 families above (it executes only on
+#                   the AVX2 branch those dispatchers select).
+substring:ghostty
+substring:core_arch
