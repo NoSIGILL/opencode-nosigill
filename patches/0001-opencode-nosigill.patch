@@ -81,7 +81,7 @@
 +        // on the CI host (no Bun.build result, no error output), and the
 +        // gate keeps unrelated chunk-bun files untouched.
 +        const stubbedChunks: string[] = []
-+        build.onLoad({ filter: /@opentui[/\\]core[/\\]chunk-bun-.*\\.js$/ }, (args) => {
++        build.onLoad({ filter: /@opentui[/\\]core[/\\]chunk-bun-.*\.js$/ }, (args) => {
 +          try {
 +            const source = readFileSync(args.path, "utf8")
 +            if (!source.includes("resolveNativeLibraryPath")) return undefined
