@@ -22,8 +22,16 @@
 #    throws at resolve time, which the chunk turns into targetLibError
 #    and getOpenTUI reports as "not supported" (no AVX DLL embedded).
 --- a/packages/cli/script/build.ts	2026-12-20 06:36:25.000000000 +0000
-+++ b/packages/cli/script/build.ts	2026-12-23 10:21:47.716713222 +0000
-@@ -185,9 +185,11 @@
++++ b/packages/cli/script/build.ts	2026-12-23 13:24:29.619632111 +0000
+@@ -3,6 +3,7 @@
+ import { $ } from "bun"
+ import { createHash } from "node:crypto"
+ import { mkdir, rm } from "fs/promises"
++import { readFileSync } from "node:fs"
+ import path from "path"
+ import { Script } from "@opencode/script"
+ import { embed } from "@opencode/script/highlights"
+@@ -185,9 +186,11 @@
    // The machine link's Iroh binding: this target's native package is embedded, and a target with none (Intel Macs)
    // gets `undefined`, which the server takes as Iroh being unavailable.
    const irohPackage =
@@ -37,7 +45,7 @@
    const irohBindingPlugin: BunPlugin = {
      name: "iroh-binding",
      setup(build) {
-@@ -197,9 +199,52 @@
+@@ -197,9 +200,65 @@
        }))
      },
    }
@@ -68,16 +76,29 @@
 +        // only rewrite resolveNativeLibraryPath to throw, which the chunk
 +        // itself handles by setting targetLibError (getOpenTUI then throws
 +        // "not supported" and opencode surfaces a clean error instead of
-+        // embedding an AVX2 DLL).
-+        build.onLoad({ filter: /@opentui[/\\]core[/\\]chunk-bun-.*\.js$/ }, async (args) => {
-+          const source = await Bun.file(args.path).text()
-+          return {
-+            contents: source.replace(
-+              /^async function resolveNativeLibraryPath\(\)\s*\{[\s\S]*?^\}/m,
-+              "async function resolveNativeLibraryPath() {\n  throw new Error(\"OpenTUI native library disabled in the NoSIGILL build (AVX2 prebuilt)\")\n}",
-+            ),
-+            loader: "js",
++        // embedding an AVX2 DLL). Sync readFileSync with a content gate:
++        // r25's async Bun.file() loader crashed the build process silently
++        // on the CI host (no Bun.build result, no error output), and the
++        // gate keeps unrelated chunk-bun files untouched.
++        const stubbedChunks: string[] = []
++        build.onLoad({ filter: /@opentui[/\\]core[/\\]chunk-bun-.*\\.js$/ }, (args) => {
++          try {
++            const source = readFileSync(args.path, "utf8")
++            if (!source.includes("resolveNativeLibraryPath")) return undefined
++            const patched = source.replace(
++              /^async function resolveNativeLibraryPath\\(\\)\\s*\\{[\\s\\S]*?^\\}/m,
++              'async function resolveNativeLibraryPath() {\\n  throw new Error("OpenTUI native library disabled in the NoSIGILL build (AVX2 prebuilt)")\\n}',
++            )
++            if (patched === source) return undefined
++            stubbedChunks.push(args.path)
++            return { contents: patched, loader: "js" }
++          } catch {
++            return undefined
 +          }
++        })
++        build.onEnd(() => {
++          if (stubbedChunks.length > 0)
++            console.log(`[nosigill] opentui native stubbed in ${stubbedChunks.length} chunk(s)`)
 +        })
 +      }
 +    },
@@ -91,7 +112,7 @@
    console.log(`building ${name}`)
    const result = await Bun.build({
      entrypoints: ["./src/index.ts", "./src/photon-worker.ts", "./src/claude-folder-worker.ts"],
-@@ -209,6 +254,7 @@
+@@ -209,6 +268,7 @@
        solidPlugin,
        parcelWatcherPlugin,
        irohBindingPlugin,
