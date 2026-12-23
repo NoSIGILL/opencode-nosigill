@@ -320,14 +320,14 @@ stage_build() {
   unset OPENCODE_SIGNED_HELPERS_DIR OPENCODE_WEB_DIR BUN_COMPILE_RELEASE OPENCODE_MODELS_SNAPSHOT || true
 
   log "build the linux-x64 CLI (template: bun-nosigill 1.5.0 SSE2)"
-  OPENCODE_TARGET=linux-x64 bun script/build.ts --skip-web-ui --skip-install \
+  OPENCODE_TARGET=linux-x64 bun --preload "$REPO_DIR/scripts/diag-preload.ts" script/build.ts --skip-web-ui --skip-install \
     > "$WORK/build-cli-linux.log" 2>&1 \
     || { tail -60 "$WORK/build-cli-linux.log" >&2; die "linux CLI build failed"; }
   tail -4 "$WORK/build-cli-linux.log"
 
   log "build the windows-x64 CLI (cross; template: bun-nosigill 1.5.0 SSE2)"
   BUN_COMPILE_EXECUTABLE_PATH="$WORK/bun-windows/bun.exe" \
-    OPENCODE_TARGET=windows-x64 bun script/build.ts --skip-web-ui --skip-install \
+    OPENCODE_TARGET=windows-x64 bun --preload "$REPO_DIR/scripts/diag-preload.ts" script/build.ts --skip-web-ui --skip-install \
     > "$WORK/build-cli-windows.log" 2>&1 \
     || { tail -60 "$WORK/build-cli-windows.log" >&2; die "windows CLI build failed"; }
   tail -4 "$WORK/build-cli-windows.log"
