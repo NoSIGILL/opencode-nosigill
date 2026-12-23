@@ -320,18 +320,20 @@ stage_build() {
   unset OPENCODE_SIGNED_HELPERS_DIR OPENCODE_WEB_DIR BUN_COMPILE_RELEASE OPENCODE_MODELS_SNAPSHOT || true
 
   log "build the linux-x64 CLI (template: bun-nosigill 1.5.0 SSE2)"
-  OPENCODE_TARGET=linux-x64 bun --preload "$REPO_DIR/scripts/diag-preload.ts" script/build.ts --skip-web-ui --skip-install \
+  OPENCODE_TARGET=linux-x64 bun --preload "$REPO_DIR/scripts/diag-preload.ts" script/build.ts \
+    --skip-web-ui --skip-install --outdir="$WORK/cli-dist-linux" \
     > "$WORK/build-cli-linux.log" 2>&1 \
     || { tail -60 "$WORK/build-cli-linux.log" >&2; die "linux CLI build failed"; }
   tail -4 "$WORK/build-cli-linux.log"
 
   log "build the windows-x64 CLI (cross; template: bun-nosigill 1.5.0 SSE2)"
   BUN_COMPILE_EXECUTABLE_PATH="$WORK/bun-windows/bun.exe" \
-    OPENCODE_TARGET=windows-x64 bun --preload "$REPO_DIR/scripts/diag-preload.ts" script/build.ts --skip-web-ui --skip-install \
+    OPENCODE_TARGET=windows-x64 bun --preload "$REPO_DIR/scripts/diag-preload.ts" script/build.ts \
+    --skip-web-ui --skip-install --outdir="$WORK/cli-dist-win" \
     > "$WORK/build-cli-windows.log" 2>&1 \
     || { tail -60 "$WORK/build-cli-windows.log" >&2; die "windows CLI build failed"; }
   tail -4 "$WORK/build-cli-windows.log"
-  ls -la dist/
+  ls -la "$WORK/cli-dist-linux/cli-linux-x64/bin" "$WORK/cli-dist-win/cli-windows-x64/bin"
   df_h
 }
 
@@ -340,15 +342,16 @@ stage_gate_and_smoke() {
   cd "$src/packages/cli"
 
   log "floor-transfer gate: exec sections must be byte-identical to the gated template"
-  python3 ${REPO_DIR}/tools/cmp_exec_sections.py "$WORK/bun-linux/bun" dist/cli-linux-x64/bin/opencode \
+  python3 ${REPO_DIR}/tools/cmp_exec_sections.py "$WORK/bun-linux/bun" "$WORK/cli-dist-linux/cli-linux-x64/bin/opencode" \
     | tee "$WORK/cmp-linux.txt"
-  python3 ${REPO_DIR}/tools/cmp_exec_sections.py "$WORK/bun-windows/bun.exe" dist/cli-windows-x64/bin/opencode.exe \
+  python3 ${REPO_DIR}/tools/cmp_exec_sections.py "$WORK/bun-windows/bun.exe" "$WORK/cli-dist-win/cli-windows-x64/bin/opencode.exe" \
     | tee "$WORK/cmp-windows.txt"
 
   log "smoke: linux CLI --version + --help (headless)"
-  ./dist/cli-linux-x64/bin/opencode --version
-  ./dist/cli-linux-x64/bin/opencode --help | head -5
-  ./dist/cli-linux-x64/bin/opencode --version | grep -q "nosigill" || die "version banner lost"
+  local lin="$WORK/cli-dist-linux/cli-linux-x64/bin/opencode"
+  "$lin" --version
+  "$lin" --help | head -5
+  "$lin" --version | grep -q "nosigill" || die "version banner lost"
   df_h
 }
 
@@ -358,8 +361,8 @@ stage_package() {
   rm -rf "$out" && mkdir -p "$out"
   cd "$src/packages/cli"
 
-  (cd dist/cli-linux-x64/bin && tar -czf "$out/opencode-$OPENCODE_VERSION-linux-x64.tar.gz" opencode)
-  (cd dist/cli-windows-x64/bin && zip -q "$out/opencode-$OPENCODE_VERSION-windows-x64.zip" opencode.exe)
+  (cd "$WORK/cli-dist-linux/cli-linux-x64/bin" && tar -czf "$out/opencode-$OPENCODE_VERSION-linux-x64.tar.gz" opencode)
+  (cd "$WORK/cli-dist-win/cli-windows-x64/bin" && zip -q "$out/opencode-$OPENCODE_VERSION-windows-x64.zip" opencode.exe)
   # basename-only checksums: the verify job checks them from the unpacked
   # artifact root, not from this staging tree
   (cd "$out" && for f in opencode-*; do
