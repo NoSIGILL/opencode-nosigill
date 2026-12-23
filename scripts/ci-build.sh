@@ -113,9 +113,12 @@ stage_helpers() {
   (cd "$WORK/rg" && CARGO_PROFILE_RELEASE_STRIP=false cargo build --release --locked --features pcre2 \
      --target x86_64-unknown-linux-musl \
      > "$WORK/build-rg-linux.log" 2>&1) || { tail -40 "$WORK/build-rg-linux.log" >&2; die "linux ripgrep build failed"; }
-  (cd "$WORK/rg" && CARGO_PROFILE_RELEASE_STRIP=false cargo build --release --locked --features pcre2 \
-     --target x86_64-pc-windows-gnu \
+  # -Wl,-Map: rust/mingw release exes carry no COFF table; the map file
+  # gives the ISA gate its symbol attribution (check_isa reads <bin>.map)
+  (cd "$WORK/rg" && CARGO_PROFILE_RELEASE_STRIP=false cargo rustc --release --locked --features pcre2 \
+     --target x86_64-pc-windows-gnu -- -C link-arg=-Wl,-Map,"$WORK/rg-win.map" \
      > "$WORK/build-rg-win.log" 2>&1) || { tail -40 "$WORK/build-rg-win.log" >&2; die "windows ripgrep build failed"; }
+  cp -f "$WORK/rg-win.map" "$WORK/rg/target/x86_64-pc-windows-gnu/release/rg.exe.map" || true
   rg_linux="$WORK/rg/target/x86_64-unknown-linux-musl/release/rg"
   rg_win="$WORK/rg/target/x86_64-pc-windows-gnu/release/rg.exe"
   "$rg_linux" --version | head -1
@@ -131,8 +134,10 @@ stage_helpers() {
      > "$WORK/build-pty-linux.log" 2>&1) || { tail -40 "$WORK/build-pty-linux.log" >&2; die "linux pty build failed"; }
   (cd "$WORK/src/packages/process-daemon" && \
      PATH="$WORK/zig:$PATH" OPENCODE_ZIG_CPU=baseline CARGO_PROFILE_RELEASE_STRIP=false \
-     cargo build --release --locked --target x86_64-pc-windows-gnu \
+     cargo rustc --release --locked --target x86_64-pc-windows-gnu \
+     -- -C link-arg=-Wl,-Map,"$WORK/pty-win.map" \
      > "$WORK/build-pty-win.log" 2>&1) || { tail -40 "$WORK/build-pty-win.log" >&2; die "windows pty build failed"; }
+  cp -f "$WORK/pty-win.map" "$WORK/src/packages/process-daemon/target/x86_64-pc-windows-gnu/release/opencode-pty.exe.map" || true
   pty_linux="$WORK/src/packages/process-daemon/target/x86_64-unknown-linux-gnu/release/opencode-pty"
   pty_win="$WORK/src/packages/process-daemon/target/x86_64-pc-windows-gnu/release/opencode-pty.exe"
   ls -la "$pty_linux" "$pty_win"

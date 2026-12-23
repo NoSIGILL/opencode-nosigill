@@ -173,6 +173,25 @@ def load_symbols(elf):
     return [], []
 
 
+def _load_map_symbols(mapfile):
+    """Function addresses from a linker map (ld -Map). Used when a PE has no
+    COFF symbol table (rust/mingw release exes): the map's last section is a
+    symbol list with 'address Type name' lines (T/t = .text, W/w = weak).
+    """
+    import re
+    syms = []
+    pat = re.compile(r"^0x([0-9a-fA-F]{8,16})\s+([TtWwNn])\s+(\S+)$")
+    with open(mapfile, errors="replace") as fh:
+        for line in fh:
+            line = line.rstrip("\n")
+            m = pat.match(line.strip())
+            if m:
+                addr = int(m.group(1), 16)
+                if addr >= 0x1000:
+                    syms.append((addr, 0, m.group(3)))
+    return syms
+
+
 def _load_pe(binary):
     """Sections + COFF symbol table of a PE32+ image, in the same shape the
     ELF path produces. Works for MinGW-built exes/dlls whose symbol table
@@ -219,8 +238,14 @@ def _load_pe(binary):
             if (typ >> 8) == 2 and secno > 0 and name and cls in (2, 3, 107):
                 raw.append((value, 0, name))
             i += 1 + naux
+    if not raw:
+        mapfile = binary + ".map"
+        import os
+        if os.path.exists(mapfile):
+            raw = _load_map_symbols(mapfile)
+            sys.stderr.write(f"[isa] {binary}: {len(raw)} map symbols loaded\n")
     syms, starts = _build_table(raw)
-    sys.stderr.write(f"[isa] {binary}: {len(syms)} COFF symbols loaded\n")
+    sys.stderr.write(f"[isa] {binary}: {len(syms)} COFF/map symbols loaded\n")
     sys.stderr.flush()
 
     for sec in pe.sections:
