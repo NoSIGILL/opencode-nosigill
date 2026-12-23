@@ -48,6 +48,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: build-logs
+          # include-hidden-files: the reports live under .nosigill/ (dot-dir
+          # = hidden); without this they were silently skipped in r19-r22
+          include-hidden-files: true
           path: |
             .nosigill/*.log
             .nosigill/*.txt

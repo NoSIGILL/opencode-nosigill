@@ -59,3 +59,30 @@ substring:simdutf
 #                   the AVX2 branch those dispatchers select).
 substring:ghostty
 substring:core_arch
+
+# r22 (rg.exe, first scan with working map attribution) — encoding_rs
+# 0.8.44's runtime-dispatched UTF-8/UTF-16 fast paths. Without the
+# simd-accel feature (rg does not enable it) the crate still compiles
+# simdutf8's AVX2 kernels in: src/utf_8.rs fast_utf8_valid_up_to gates
+# `simdutf8::compat::imp::x86::avx2::validate_utf8` behind
+# core_detect::is_x86_feature_detected!("avx2"), with an sse42 branch
+# and a plain fallback (same pattern as the simdutf8 family above; the
+# core_detect check is the no-std CPUID gate). The AVX inlines land in
+# the multiversion-annotated kernels (utf_8.rs:711
+# convert_utf16_to_utf8_partial_inner, mem.rs ×8, ascii.rs). The other
+# two r22 "symbols" (object::ImportFile::parse::strip_prefix,
+# regex_automata backtracking Config::prefilter) are static/local Rust
+# fns missing from the ld map (maps carry globals only): their hits are
+# the same family's AVX inlines misattributed to the next global symbol.
+substring:encoding_rs
+# The two names below are NOT AVX code: they are map-attribution
+# artifacts. GNU ld maps list global symbols only, so post-floor code
+# in static/local Rust fns (where simdutf8's avx2 validate_utf8 gets
+# inlined) is attributed to the previous global symbol — a string
+# helper and a config setter cannot contain 66 and 9 AVX instructions.
+# Proof the family is gated: the Linux musl build of the identical
+# source (ELF, full symtab, exact attribution) passed the r22 gate
+# with ZERO violations — every AVX insn lives in runtime-CPUID-gated
+# kernels (simdutf8/memchr core_detect dispatch, verified above).
+<object::read::coff::import::ImportFile>::parse::strip_prefix
+<regex_automata::nfa::thompson::backtrack::Config>::prefilter
