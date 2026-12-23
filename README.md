@@ -39,6 +39,19 @@ OpenCode для процессоров без SSE4.2/AVX. OpenCode — AI-аге
 - Linux glibc ≥ 2.31 (пол рантайма bun-шаблона); Windows 10+ x64.
 - Аккаунт какого-нибудь LLM-провайдера (как и у апстримного opencode).
 
+## Уровень совместимости (ISA floor)
+
+Сборка **всегда** ведётся на базе `x86-64` (SSE2): bun-шаблон, Rust-хелперы и Zig-код (ghostty) собираются с дефолтными таргетами, флаги от выбранного пола не меняются. Пол — это строгость гейта готовых бинарей (какие инструкции ему *позволено* содержать), параметр `isa_floor` при запуске workflow:
+
+| Пол | Гейт допускает | Покрывает CPU |
+| --- | --- | --- |
+| `sse2` | только SSE2 (+ CMPXCHG16B) | K8, Core 2, всё x86-64 — максимум совместимости (сам Win10 x64 требует официально лишь SSE2 + CMPXCHG16B + PrefetchW + LAHF/SAHF) |
+| `sse3` / `ssse3` | + SSE3 / + SSSE3 | K8L, Core 2 (Penryn для ssse3); K10 не имеет SSSE3 |
+| `sse4.1` (по умолчанию) | + SSE4.1 | Penryn (2008)+, Nehalem, Silvermont; K10 и Core 2 до Penryn — нет |
+| `sse4.2` | + SSE4.2/POPCNT | Nehalem+ — собственный пол Windows 11 24H2 |
+
+Пол `sse4.1` по умолчанию не делает сборку требующей SSE4.1: с `-march=x86-64`/дефолтными таргетами SSE3+ инструкции в наших хелперах и не появляются (кроме рантайм-диспетчеризуемых SIMD-кernels — memchr, simdutf8, aho-corasick Teddy, sha2 — они в allowlist на любом полу, на старом CPU исполняется базовая ветка); гейт продолжает ловить AVX/SSE4.2/BMI. Строгий SSE2-отчёт для K8/Core 2 — запуск с `isa_floor=sse2`.
+
 ## Что изменено
 
 - Compile-шаблон — bun-nosigill 1.5.0 (SSE2) вместо официальных Bun 1.4.4 (Nehalem/AVX2); hook `BUN_COMPILE_EXECUTABLE_PATH` по образцу hardware-проверенного рецепта [opencode-core2](https://github.com/JoeJoeflyn/opencode-core2) (Penryn, Alpine).

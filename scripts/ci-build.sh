@@ -236,13 +236,14 @@ WPKG
 }
 
 stage_helpers_isa_gate() {
-  log "ISA gate: every helper scanned against the SSE2 floor (check_isa handles ELF and PE)"
+  log "ISA gate: every helper scanned against the ${ISA_FLOOR:-sse2} floor (check_isa handles ELF and PE)"
   local f fail=0
   local failed=""
   for f in "$rg_linux" "$rg_win" "$pty_linux" "$pty_win" "$watcher_win"; do
     local tag
     tag=$(basename "$f")
     if python3 -u ${REPO_DIR}/tools/check_isa.py "$f" \
+        --floor "${ISA_FLOOR:-sse2}" \
         --allowlist ${REPO_DIR}/allowlist/allowlist-helpers-x64.txt \
         --allow "TZCNT/LZCNT,XGETBV" --max-shown 60 \
         --json "$WORK/isa-$tag.json" \
@@ -262,6 +263,7 @@ stage_helpers_isa_gate() {
   wl=$(find "$WORK/src" -path "*@parcel/watcher-linux-x64-glibc/watcher.node" | head -1)
   [ -n "$wl" ] || die "linux watcher.node not found in node_modules"
   python3 -u ${REPO_DIR}/tools/check_isa.py "$wl" \
+    --floor "${ISA_FLOOR:-sse2}" \
     --allow "TZCNT/LZCNT,XGETBV" --max-shown 60 | tee "$WORK/isa-watcher-linux.txt"
   df_h
 }

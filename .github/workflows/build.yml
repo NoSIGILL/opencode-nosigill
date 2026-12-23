@@ -11,6 +11,17 @@ on:
         description: "release tag to publish (e.g. opencode-2.6.6-nosigill.1); empty = build+verify only"
         required: false
         default: ""
+      isa_floor:
+        description: "compatibility floor the ISA gate enforces: sse2 (max compatibility) / sse3 / ssse3 / sse4.1 / sse4.2. Build flags stay at the x86-64 (SSE2) baseline regardless — this only sets what the published binaries are guaranteed to run on"
+        required: false
+        default: "sse4.1"
+        type: choice
+        options:
+          - sse4.1
+          - sse2
+          - sse3
+          - ssse3
+          - sse4.2
 
 concurrency:
   group: build-${{ github.ref }}
@@ -19,15 +30,16 @@ concurrency:
 env:
   OPENCODE_REF: ${{ inputs.opencode_ref || 'v2.6.6' }}
   RELEASE_TAG: ${{ inputs.release_tag || '' }}
+  ISA_FLOOR: ${{ inputs.isa_floor || 'sse4.1' }}
 
 jobs:
   build:
-    name: build (linux-x64 + windows-x64, SSE2 floor)
+    name: build (linux-x64 + windows-x64, ${{ inputs.isa_floor || 'sse4.1' }} floor)
     runs-on: ubuntu-latest
     timeout-minutes: 90  # a clean run is ~30-40 min; fail fast instead of hanging
     steps:
       - uses: actions/checkout@v4
-      - name: Build opencode CLI (SSE2 floor, bun-nosigill template)
+      - name: Build opencode CLI (${{ env.ISA_FLOOR }} floor, bun-nosigill template)
         env:
           REPO_DIR: ${{ github.workspace }}
         run: bash scripts/ci-build.sh

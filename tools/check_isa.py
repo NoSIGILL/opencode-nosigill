@@ -15,8 +15,15 @@ SIMD kernels). Sections are scanned in parallel chunks, each aligned to
 symbol boundaries.
 
 Usage:
-  python3 check_isa.py BINARY [--allow F1,F2] [--max-shown N] [--json F] [--jobs N]
+  python3 check_isa.py BINARY [--floor sse2|sse3|ssse3|sse4.1|sse4.2]
+                              [--allow F1,F2] [--max-shown N] [--json F] [--jobs N]
 Exit codes: 0 = clean, 1 = violations, 2 = tool error.
+
+The --floor knob only relaxes the GATE, never the build flags: the binaries
+are compiled at the plain x86-64 (SSE2) baseline regardless, so a floor of
+sse4.1 is a compatibility guarantee we publish, not a requirement we add.
+SSE3/SSSE3/SSE4.1 stack below the sse4.1 floor: compiled-in uses of them
+pass, while SSE4.2 (POPCNT/CRC32), AVX and everything later stay violations.
 """
 
 import argparse
@@ -29,10 +36,13 @@ from collections import defaultdict
 
 try:
     from capstone import Cs, CS_ARCH_X86, CS_MODE_64
-    from elftools.elf.elffile import ELFFile
 except ImportError as e:  # pragma: no cover
-    sys.stderr.write(f"missing dependency: {e}\n  pip install capstone pyelftools\n")
+    sys.stderr.write(f"missing dependency: {e}\n  pip install capstone\n")
     sys.exit(2)
+# pyelftools is imported lazily in scan(): a PE-only host (the mingw cross
+# container) has no use for it and must not die on the import — the godot
+# windows gate crashed exactly like that in run 15 (No module named
+# 'elftools' while scanning a PE).
 
 # mnemonic → CPU feature it requires (everything past the SSE2 floor)
 FEATURES = {
@@ -79,6 +89,27 @@ FEATURES = {
 # Mnemonics that start with 'v' but are NOT VEX-encoded.
 V_EXCEPTIONS = {"verr", "verw"}
 
+# ───────────────────────────── floors ─────────────────────────────
+# The gate's strictness only — the build flags stay at plain x86-64 (SSE2)
+# for every floor (see the module docstring). Each level subsumes the
+# previous one; the map is consulted by classify() via FLOOR_SET.
+FLOOR_LEVELS = {
+    "sse2":   0,   # x86-64 baseline: MMX/SSE/SSE2 (+ CMPXCHG16B, allow-listed)
+    "sse3":   1,   # + SSE3
+    "ssse3":  2,   # + SSSE3
+    "sse4.1": 3,   # + SSE4.1 (Penryn/Nehalem/Silvermont-class; K10 and older
+                   #  Core 2 do NOT have it — see README "ISA floors")
+    "sse4.2": 4,   # + SSE4.2/POPCNT (Nehalem+; Windows 11 24H2's own floor)
+}
+FLOOR_FEATURES = {
+    "sse3":   {"SSE3"},
+    "ssse3":  {"SSE3", "SSSE3"},
+    "sse4.1": {"SSE3", "SSSE3", "SSE4.1"},
+    "sse4.2": {"SSE3", "SSSE3", "SSE4.1", "SSE4.2"},
+}
+FLOOR_SET = frozenset()   # features at/below the floor: pass (set in main)
+FLOOR_NAME = "sse2"
+
 # GCC's IPA clones (LTO / -O3) and LLVM's pass-ordering clones rename symbols
 # with suffixes that stay in the ELF/COFF name: HUF_..._bmi2.lto_priv.0,
 # ZSTD_..._bmi2.constprop.0, foo.isra.3, ...teddy_x86_64...new_unchecked.llvm.42.
@@ -124,6 +155,8 @@ def classify(mnemonic, first_operand):
         # vzeroupper, vfmadd…). All of them need at least AVX to decode.
         return "AVX/AVX2/AVX-512"
     feat = MNEMONIC_TO_FEATURE.get(mnemonic)
+    if feat in FLOOR_SET:
+        return None  # at/below the gate floor: allowed by --floor
     if feat is not None:
         return feat
     # pextrw exists in SSE2 (r32 dest); the r64/mem forms are SSE4.1.
@@ -173,22 +206,42 @@ def load_symbols(elf):
     return [], []
 
 
-def _load_map_symbols(mapfile):
-    """Function addresses from a linker map (ld -Map). Used when a PE has no
-    COFF symbol table (rust/mingw release exes): the map's last section is a
-    symbol list with 'address Type name' lines (T/t = .text, W/w = weak).
+MAP_LINE_SYSV = re.compile(
+    r"^\s*(?:0x)?([0-9a-fA-F]{8,16})\s+([TtWwNn])\s+(\S+)\s*$")
+# GNU ld writes "  0xADDRESS  name" for global symbols (no type letter —
+# that is nm's format, not ld's; the r19 parser looked for nm-style lines
+# and matched nothing). Section lines start with the section name in
+# column 1, so the leading-whitespace anchor selects symbol lines only.
+MAP_LINE_GNU = re.compile(r"^\s+(?:0x)?([0-9a-fA-F]{8,16})\s+(\S+)\s*$")
+
+
+def _load_map_symbols(mapfile, image_base):
+    """Function RVAs from a GNU ld map (-Wl,-Map). Used when a PE has no
+    COFF symbol table (rust/mingw release exes). The map lists absolute
+    VAs (image_base + RVA), so the base is subtracted; long section names
+    wrap into "address 0xsize" continuation lines, whose "name" is pure
+    hex and gets dropped. Stray data/debug symbols are filtered later by
+    the executable-section ranges.
     """
-    import re
     syms = []
-    pat = re.compile(r"^0x([0-9a-fA-F]{8,16})\s+([TtWwNn])\s+(\S+)$")
     with open(mapfile, errors="replace") as fh:
         for line in fh:
-            line = line.rstrip("\n")
-            m = pat.match(line.strip())
+            m = MAP_LINE_SYSV.match(line)
             if m:
                 addr = int(m.group(1), 16)
-                if addr >= 0x1000:
-                    syms.append((addr, 0, m.group(3)))
+                name = m.group(3)
+            else:
+                m = MAP_LINE_GNU.match(line)
+                if not m:
+                    continue
+                addr = int(m.group(1), 16)
+                name = m.group(2)
+                if name.startswith("0x") or name.startswith("*"):
+                    continue  # wrapped "address size" or filler line
+            if addr >= image_base:
+                addr -= image_base
+            if 0x1000 <= addr < 0x80000000:
+                syms.append((addr, 0, name))
     return syms
 
 
@@ -242,8 +295,11 @@ def _load_pe(binary):
         mapfile = binary + ".map"
         import os
         if os.path.exists(mapfile):
-            raw = _load_map_symbols(mapfile)
-            sys.stderr.write(f"[isa] {binary}: {len(raw)} map symbols loaded\n")
+            # the map's symbol list uses absolute VAs; convert to RVAs by
+            # subtracting the PE's own ImageBase
+            raw = _load_map_symbols(mapfile, pe.OPTIONAL_HEADER.ImageBase)
+            sys.stderr.write(f"[isa] {binary}: {len(raw)} map symbols loaded "
+                             f"(base {pe.OPTIONAL_HEADER.ImageBase:#x})\n")
     syms, starts = _build_table(raw)
     sys.stderr.write(f"[isa] {binary}: {len(syms)} COFF/map symbols loaded\n")
     sys.stderr.flush()
@@ -404,6 +460,9 @@ def scan(binary, allow, allowlist, max_shown, jobs_n):
         if not _load_pe(binary):
             return None, 2
     else:
+        # imported here, not at module top: PE-only hosts (mingw cross
+        # containers) must be able to run the gate without pyelftools
+        from elftools.elf.elffile import ELFFile
         with open(binary, "rb") as fh:
             elf = ELFFile(fh)
             if elf.header["e_machine"] != "EM_X86_64":
@@ -482,9 +541,14 @@ def scan(binary, allow, allowlist, max_shown, jobs_n):
 
 def _report(binary, sections, total, hits, notes, max_shown):
     n_syms = sum(len(s["syms"]) for s in sections)
+    base = {"sse2": "x86-64 baseline (MMX/SSE/SSE2) + CMPXCHG16B",
+            "sse3": "x86-64 + SSE3",
+            "ssse3": "x86-64 + SSE3 + SSSE3",
+            "sse4.1": "x86-64 + SSE3 + SSSE3 + SSE4.1",
+            "sse4.2": "x86-64 + SSE3 + SSSE3 + SSE4.1 + SSE4.2 (POPCNT)"}
     return {
         "binary": binary,
-        "floor": "x86-64 (SSE2) + CMPXCHG16B",
+        "floor": base.get(FLOOR_NAME, base["sse2"]),
         "instructions_decoded": total,
         "symbols": n_syms,
         "violations": {
@@ -501,6 +565,10 @@ def _report(binary, sections, total, hits, notes, max_shown):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("binary")
+    ap.add_argument("--floor", default="sse2", choices=sorted(FLOOR_LEVELS),
+                    help="gate strictness: features at/below the floor pass. "
+                         "The build flags stay at the x86-64 (SSE2) baseline "
+                         "regardless — this only relaxes the check")
     ap.add_argument("--allow", default="",
                     help="comma-separated features to report as notes, not violations")
     ap.add_argument("--allowlist", default="",
@@ -526,6 +594,14 @@ def main():
                     allowlist.add(_base_name(entry))
     global SUBSTRINGS
     SUBSTRINGS = frozenset(subs)
+
+    if args.floor not in FLOOR_LEVELS:
+        ap.error(f"unknown floor {args.floor!r}")
+    global FLOOR_SET, FLOOR_NAME
+    FLOOR_NAME = args.floor
+    # classify() runs in forked workers: set the module global BEFORE the
+    # pool forks so the floor applies there too
+    FLOOR_SET = frozenset(FLOOR_FEATURES.get(args.floor, set()))
     if allowlist or subs:
         sys.stderr.write(f"[isa] allowlist: {len(allowlist)} exact + "
                          f"{len(subs)} substring entries: {sorted(subs)}\n")
