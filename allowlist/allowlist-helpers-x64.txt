@@ -23,3 +23,26 @@
 substring:memchr
 substring:simdutf8
 substring:aho_corasick
+
+# r15 — three more runtime-gated families surfaced with full-section
+# printing (all verified in the crate sources):
+#   ppv-lite86    — rand_chacha's SIMD backend; the dispatch! macro builds
+#                   #[target_feature(enable = "avx2")] impl_avx2 and picks
+#                   avx2/avx/sse4.1/ssse3/sse2 per is_x86_feature_detected!
+#                   (src/x86_64/mod.rs ~258-290). Our impl_avx symbol is the
+#                   AVX variant; without AVX the SSE2 machine runs (rand_core
+#                   gets ChaCha20 from the same guts.rs refill_wide).
+#   sha2 0.10.9   — sha256/x86.rs: compress() calls digest_blocks only when
+#                   cpufeatures shani_cpuid ("sha,sse2,ssse3,sse4.1") passes;
+#                   otherwise the soft (portable) compress runs.
+#   simdutf8 C++   — the crate is matched by `simdutf8` for the Rust-side
+#                   validate_utf8_compat; the C++ side (haswell/westmere
+#                   implementations of base64 and utf8) is selected through
+#                   the crate's own runtime dispatch (SIMDUTF_HASWELL etc.
+#                   resolved via can_compile macros in simdutf.h), so the
+#                   haswell symbol family is gated the same way.
+substring:ppv_lite86
+substring:rand_chacha
+substring:sha2
+substring:sha256
+substring:simdutf

@@ -501,6 +501,10 @@ def main():
                     allowlist.add(_base_name(entry))
     global SUBSTRINGS
     SUBSTRINGS = frozenset(subs)
+    if allowlist or subs:
+        sys.stderr.write(f"[isa] allowlist: {len(allowlist)} exact + "
+                         f"{len(subs)} substring entries: {sorted(subs)}\n")
+        sys.stderr.flush()
 
     report, code = scan(args.binary, allow, allowlist, args.max_shown, args.jobs)
     if report is None:
