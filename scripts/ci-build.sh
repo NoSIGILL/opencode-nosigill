@@ -109,10 +109,11 @@ stage_helpers() {
   rm -rf "$WORK/rg" && mkdir -p "$WORK/rg"
   tar -xzf "$WORK/rg.tar.gz" -C "$WORK/rg" --strip-components=1
   # pcre2 is bundled by the pcre2 crate; no system lib needed
-  (cd "$WORK/rg" && cargo build --release --locked --features pcre2 \
+  # unstripped: the ISA gate needs symbol attribution (same as pty)
+  (cd "$WORK/rg" && CARGO_PROFILE_RELEASE_STRIP=false cargo build --release --locked --features pcre2 \
      --target x86_64-unknown-linux-musl \
      > "$WORK/build-rg-linux.log" 2>&1) || { tail -40 "$WORK/build-rg-linux.log" >&2; die "linux ripgrep build failed"; }
-  (cd "$WORK/rg" && cargo build --release --locked --features pcre2 \
+  (cd "$WORK/rg" && CARGO_PROFILE_RELEASE_STRIP=false cargo build --release --locked --features pcre2 \
      --target x86_64-pc-windows-gnu \
      > "$WORK/build-rg-win.log" 2>&1) || { tail -40 "$WORK/build-rg-win.log" >&2; die "windows ripgrep build failed"; }
   rg_linux="$WORK/rg/target/x86_64-unknown-linux-musl/release/rg"
