@@ -14,14 +14,15 @@
 #    packages require AVX2). Unlike plain OPENCODE_PTY_BIN these work for
 #    cross builds.
 # 4. OPENCODE_NO_FFF=1 / OPENCODE_NO_OPENTUI=1 - skip the fff native file
-#    finder and the @opentui/core native renderer. Their win32-x64
-#    prebuilts are AVX2-compiled (fff_c.dll ~167k AVX insns; opentui.dll
-#    ~43k) and Bun's cross-build resolver cannot even install the win32
-#    packages on a linux host. The fff backend then reports unavailable
-#    (FileSystemSearch degrades to ripgrep, same as the workerd builds)
-#    and opentui's native library resolves to null.
+#    finder and the @opentui/core native renderer. Their prebuilts are
+#    AVX2-compiled (fff_c.dll ~167k AVX insns; opentui.dll ~43k;
+#    libopentui.so ~38k) and Bun's cross-build resolver cannot even
+#    install the win32 packages on a linux host. fff degrades to the
+#    ripgrep search path (workerd behavior); opentui's native library
+#    throws at resolve time, which the chunk turns into targetLibError
+#    and getOpenTUI reports as "not supported" (no AVX DLL embedded).
 --- a/packages/cli/script/build.ts	2026-12-20 06:36:25.000000000 +0000
-+++ b/packages/cli/script/build.ts	2026-12-23 10:07:42.328292923 +0000
++++ b/packages/cli/script/build.ts	2026-12-23 10:21:47.716713222 +0000
 @@ -185,9 +185,11 @@
    // The machine link's Iroh binding: this target's native package is embedded, and a target with none (Intel Macs)
    // gets `undefined`, which the server takes as Iroh being unavailable.
@@ -36,7 +37,7 @@
    const irohBindingPlugin: BunPlugin = {
      name: "iroh-binding",
      setup(build) {
-@@ -197,9 +199,41 @@
+@@ -197,9 +199,52 @@
        }))
      },
    }
@@ -62,11 +63,22 @@
 +        }))
 +      }
 +      if (process.env.OPENCODE_NO_OPENTUI === "1") {
-+        build.onLoad({ filter: /@opentui[/\\]core[/\\]chunk-bun-.*\.js$/ }, () => ({
-+          contents: `export async function resolveNativeLibraryPath() { return null }
-+export const __nosigillOpentuiStub = true`,
-+          loader: "js",
-+        }))
++        // Surgical: keep every export of the chunk (r24 broke the CLI
++        // with a whole-file stub — "No matching export ... MouseEvent2"),
++        // only rewrite resolveNativeLibraryPath to throw, which the chunk
++        // itself handles by setting targetLibError (getOpenTUI then throws
++        // "not supported" and opencode surfaces a clean error instead of
++        // embedding an AVX2 DLL).
++        build.onLoad({ filter: /@opentui[/\\]core[/\\]chunk-bun-.*\.js$/ }, async (args) => {
++          const source = await Bun.file(args.path).text()
++          return {
++            contents: source.replace(
++              /^async function resolveNativeLibraryPath\(\)\s*\{[\s\S]*?^\}/m,
++              "async function resolveNativeLibraryPath() {\n  throw new Error(\"OpenTUI native library disabled in the NoSIGILL build (AVX2 prebuilt)\")\n}",
++            ),
++            loader: "js",
++          }
++        })
 +      }
 +    },
 +  }
@@ -79,7 +91,7 @@
    console.log(`building ${name}`)
    const result = await Bun.build({
      entrypoints: ["./src/index.ts", "./src/photon-worker.ts", "./src/claude-folder-worker.ts"],
-@@ -209,6 +243,7 @@
+@@ -209,6 +254,7 @@
        solidPlugin,
        parcelWatcherPlugin,
        irohBindingPlugin,
