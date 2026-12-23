@@ -86,8 +86,8 @@
 +            const source = readFileSync(args.path, "utf8")
 +            if (!source.includes("resolveNativeLibraryPath")) return undefined
 +            const patched = source.replace(
-+              /^async function resolveNativeLibraryPath\\(\\)\\s*\\{[\\s\\S]*?^\\}/m,
-+              'async function resolveNativeLibraryPath() {\\n  throw new Error("OpenTUI native library disabled in the NoSIGILL build (AVX2 prebuilt)")\\n}',
++              /^async function resolveNativeLibraryPath\(\)\s*\{[\s\S]*?^\}/m,
++              'async function resolveNativeLibraryPath() {\n  throw new Error("OpenTUI native library disabled in the NoSIGILL build (AVX2 prebuilt)")\n}',
 +            )
 +            if (patched === source) return undefined
 +            stubbedChunks.push(args.path)
