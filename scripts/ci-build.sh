@@ -227,6 +227,42 @@ stage_workspace() {
 }
 WPKG
 
+  # JS-only stubs for the @opentui/core native packages: the prebuilts ship
+  # AVX2-compiled DLLs/SOs (opentui.dll ~43k AVX insns, libopentui.so ~38k),
+  # and the win32 package cannot even be resolved on a linux host. With the
+  # stub in place the chunk's import("@opentui/core-<os>-x64") resolves to a
+  # 5-byte placeholder file; its dlopen fails at runtime and getOpenTUI
+  # reports "not supported" (the same degradation as an unsupported
+  # platform). Patching the chunk itself (r25-r29) made bun 1.5 exit
+  # silently after the build, without writing the compiled binary.
+  log "pre-place the JS-only @opentui/core native stubs (win32 + linux)"
+  for os in win32 linux; do
+    local odir="$src/node_modules/@opentui/core-$os-x64"
+    mkdir -p "$odir"
+    printf 'STUB' > "$odir/opentui.dll"
+    cat > "$odir/package.json" <<OPKG
+{
+  "name": "@opentui/core-$os-x64",
+  "version": "0.9.18",
+  "type": "module",
+  "exports": { ".": { "bun": "./index.bun.js", "import": "./index.js", "default": "./index.js" } }
+}
+OPKG
+    cat > "$odir/index.js" <<'OIDX'
+// NoSIGILL stub: the real package ships an AVX2-compiled native library;
+// this JS-only stub keeps the import resolvable while carrying no machine code.
+import { fileURLToPath } from "node:url"
+export default fileURLToPath(new URL("./opentui.dll", import.meta.url))
+OIDX
+    cat > "$odir/index.bun.js" <<'OBUN'
+// NoSIGILL stub: same contract as the real index.bun.js — a file import
+// of the placeholder, which the caller's dlopen rejects at runtime
+// ("not supported"), never executing any native code.
+const module = await import("./opentui.dll", { with: { type: "file" } })
+export default module.default
+OBUN
+  done
+
   log "pre-place the SSE2 ripgrep into the build cache (resolver uses it as-is)"
   local rgc="$src/packages/cli/.cache/ripgrep/$RIPGREP_VERSION-x86_64-unknown-linux-musl/ripgrep-$RIPGREP_VERSION-x86_64-unknown-linux-musl"
   mkdir -p "$rgc" && cp "$rg_linux" "$rgc/rg"
@@ -274,12 +310,10 @@ stage_build() {
   export OPENCODE_CHANNEL="$OPENCODE_CHANNEL" OPENCODE_VERSION="$OPENCODE_VERSION"
   export BUN_COMPILE_EXECUTABLE_PATH="$WORK/bun-linux/bun"
   export OPENCODE_NO_IROH=1
-  # fff + opentui: their win32-x64 prebuilts are AVX2-compiled and cannot
-  # even be resolved by Bun's cross-build on a linux host (r23); the
-  # build.ts plugins stub them out — fff degrades to ripgrep search, the
-  # opentui native lib to null
+  # fff: the prebuilts are AVX2-compiled; the build.ts plugin stubs the
+  # binding out and FileSystemSearch degrades to ripgrep. (opentui is
+  # stubbed by the pre-placed JS-only packages, not by an env var)
   export OPENCODE_NO_FFF=1
-  export OPENCODE_NO_OPENTUI=1
   export OPENCODE_PTY_BIN_LINUX_X64="$pty_linux"
   export OPENCODE_PTY_BIN_WINDOWS_X64="$pty_win"
   # unset anything the upstream release pipeline would set
