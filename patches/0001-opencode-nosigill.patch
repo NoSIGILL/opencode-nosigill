@@ -13,8 +13,15 @@
 #    locally built opencode-pty binaries (the prebuilt @opencode/pty
 #    packages require AVX2). Unlike plain OPENCODE_PTY_BIN these work for
 #    cross builds.
---- a/packages/cli/script/build.ts	2026-12-22 09:11:34.991068821 +0000
-+++ b/packages/cli/script/build.ts	2026-12-22 09:11:44.541093897 +0000
+# 4. OPENCODE_NO_FFF=1 / OPENCODE_NO_OPENTUI=1 - skip the fff native file
+#    finder and the @opentui/core native renderer. Their win32-x64
+#    prebuilts are AVX2-compiled (fff_c.dll ~167k AVX insns; opentui.dll
+#    ~43k) and Bun's cross-build resolver cannot even install the win32
+#    packages on a linux host. The fff backend then reports unavailable
+#    (FileSystemSearch degrades to ripgrep, same as the workerd builds)
+#    and opentui's native library resolves to null.
+--- a/packages/cli/script/build.ts	2026-12-20 06:36:25.000000000 +0000
++++ b/packages/cli/script/build.ts	2026-12-23 10:07:42.328292923 +0000
 @@ -185,9 +185,11 @@
    // The machine link's Iroh binding: this target's native package is embedded, and a target with none (Intel Macs)
    // gets `undefined`, which the server takes as Iroh being unavailable.
@@ -29,8 +36,40 @@
    const irohBindingPlugin: BunPlugin = {
      name: "iroh-binding",
      setup(build) {
-@@ -199,7 +201,9 @@
+@@ -197,9 +199,41 @@
+       }))
+     },
    }
++  // NoSIGILL: the fff file finder and the opentui renderer ship win32
++  // prebuilts compiled with AVX2 (fff_c.dll ~167k AVX insns, opentui.dll
++  // ~43k) — embedding them would SIGILL the CLI on any pre-Haswell CPU,
++  // and cross-building from linux cannot even resolve the win32 native
++  // packages. Replace the bun-specific binding modules with the same
++  // unavailable-backend stubs the workerd builds use; FileSystemSearch
++  // then degrades to ripgrep and the TUI to its non-native path.
++  const nativeOptOutPlugin: BunPlugin = {
++    name: "nosigill-native-opt-out",
++    setup(build) {
++      if (process.env.OPENCODE_NO_FFF === "1") {
++        build.onLoad({ filter: /filesystem[/\\]fff\.bun\.ts$/ }, () => ({
++          contents: `import { bind } from "./fff.js"
++export type { Directory, DirSearch, File, Init, Mixed, MixedSearch, Picker, Result, Search } from "./fff.js"
++const adapter = bind(undefined, "fff unavailable (NoSIGILL build)")
++export const available = adapter.available
++export const create = adapter.create
++export * as Fff from "./fff.bun.js"`,
++          loader: "ts",
++        }))
++      }
++      if (process.env.OPENCODE_NO_OPENTUI === "1") {
++        build.onLoad({ filter: /@opentui[/\\]core[/\\]chunk-bun-.*\.js$/ }, () => ({
++          contents: `export async function resolveNativeLibraryPath() { return null }
++export const __nosigillOpentuiStub = true`,
++          loader: "js",
++        }))
++      }
++    },
++  }
    const target = targetName(item)
    const name = target.replace(binary, "cli")
 -  const executablePath = await compileExecutable(item)
@@ -40,6 +79,14 @@
    console.log(`building ${name}`)
    const result = await Bun.build({
      entrypoints: ["./src/index.ts", "./src/photon-worker.ts", "./src/claude-folder-worker.ts"],
+@@ -209,6 +243,7 @@
+       solidPlugin,
+       parcelWatcherPlugin,
+       irohBindingPlugin,
++      nativeOptOutPlugin,
+       opencodePtyPlugin,
+       ripgrepPlugin,
+       pluginRuntimePlugin,
 --- a/packages/cli/script/opencode-pty.ts	2026-12-22 09:11:34.992068823 +0000
 +++ b/packages/cli/script/opencode-pty.ts	2026-12-22 09:11:44.541093897 +0000
 @@ -27,8 +27,16 @@

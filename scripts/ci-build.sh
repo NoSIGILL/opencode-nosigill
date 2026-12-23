@@ -274,7 +274,12 @@ stage_build() {
   export OPENCODE_CHANNEL="$OPENCODE_CHANNEL" OPENCODE_VERSION="$OPENCODE_VERSION"
   export BUN_COMPILE_EXECUTABLE_PATH="$WORK/bun-linux/bun"
   export OPENCODE_NO_IROH=1
+  # fff + opentui: their win32-x64 prebuilts are AVX2-compiled and cannot
+  # even be resolved by Bun's cross-build on a linux host (r23); the
+  # build.ts plugins stub them out — fff degrades to ripgrep search, the
+  # opentui native lib to null
   export OPENCODE_NO_FFF=1
+  export OPENCODE_NO_OPENTUI=1
   export OPENCODE_PTY_BIN_LINUX_X64="$pty_linux"
   export OPENCODE_PTY_BIN_WINDOWS_X64="$pty_win"
   # unset anything the upstream release pipeline would set
