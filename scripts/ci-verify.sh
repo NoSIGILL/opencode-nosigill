@@ -55,7 +55,7 @@ cat > "$WORK/release-notes.md" <<EOF
 нужен Nehalem (SSE4.2, 2008) или новее, поэтому CLI падает с \`SIGILL\` на
 машинах эпохи Core 2 / K10, не успев вывести ни строчки.
 
-Эта сборка использует рантайм [bun-nosigill]($BUN_URL_PLACEHOLDER)
+Эта сборка использует рантайм [bun-nosigill](https://github.com/NoSIGILL/bun-nosigill/releases/tag/$BUN_NOSIGILL_RELEASE)
 1.5.0: bun, JavaScriptCore и Zig-код собраны с \`-march=x86-64\`
 (MMX/SSE/SSE2 + CMPXCHG16B — базис любого дистрибутива \`x86_64\`
 Linux/Windows). Исполняемые секции скомпилированного бинаря побайтово
@@ -114,7 +114,6 @@ opencode.ai.
 Часть проекта [NoSIGILL](https://github.com/NoSIGILL) — борьбы с
 искусственным устареванием процессоров и других комплектующих ПК.
 EOF
-sed -i "s|$BUN_URL_PLACEHOLDER|https://github.com/NoSIGILL/bun-nosigill/releases/tag/$BUN_NOSIGILL_RELEASE|" "$WORK/release-notes.md"
 
 export GH_TOKEN="${GITHUB_TOKEN:?GITHUB_TOKEN must be set}"
 gh release create "$RELEASE_TAG" \
