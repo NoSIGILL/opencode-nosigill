@@ -1,0 +1,38 @@
+name: publish-release
+# Re-publish a release from an already-built run's artifacts, without
+# rebuilding (a full opencode build is ~35 min). Used when the build job
+# and verify-windows went green but the verify job failed (e.g. a broken
+# publish step), or to refresh the release notes.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "actions run id to take the build artifact from (e.g. 51392799512)"
+        required: true
+      release_tag:
+        description: "release tag to publish (e.g. opencode-2.6.6-nosigill.1); empty = verify only"
+        required: false
+        default: "opencode-2.6.6-nosigill.1"
+
+jobs:
+  publish:
+    name: publish (from run artifacts)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # publish the release + assets with the default token
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: opencode-nosigill-build
+          path: artifact
+          repository: NoSIGILL/opencode-nosigill
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify and publish
+        env:
+          REPO_DIR: ${{ github.workspace }}
+          ART_DIR: ${{ github.workspace }}/artifact
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: bash scripts/ci-verify.sh
