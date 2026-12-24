@@ -125,7 +125,6 @@ gh release create "$RELEASE_TAG" \
 # on zero-byte files (an empty build log kills the whole glob upload)
 for f in "$ART_DIR"/*; do
   [ -f "$f" ] || continue
-  case "$f" in *.sha256) continue;; esac
   [ -s "$f" ] || { log "skip empty $(basename "$f")"; continue; }
   gh release upload "$RELEASE_TAG" "$f" --repo "$GITHUB_REPOSITORY" --clobber
   echo "  uploaded $(basename "$f")"
