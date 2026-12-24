@@ -352,6 +352,37 @@ stage_gate_and_smoke() {
   "$lin" --version
   "$lin" --help | head -5
   "$lin" --version | grep -q "nosigill" || die "version banner lost"
+
+  # Embedded-native report: carve every ELF dlopen target out of the binary
+  # and ISA-scan it. The 2.6.6-nosigill.1 report showed libopentui.so 0.9.18
+  # carries 38k runtime-dispatched AVX kernels (webp/ffmpeg) — the TUI still
+  # runs on Penryn (verified under qemu), but the report must state the floor
+  # of every embedded library honestly.
+  log "embedded-natives report: carve + scan every ELF in the compiled binary"
+  python3 ${REPO_DIR}/tools/scan_embedded_elfs.py "$lin" \
+    --floor "${ISA_FLOOR:-sse2}" --allow "TZCNT/LZCNT,XGETBV" \
+    | tee "$WORK/embedded-elfs.txt" || true
+
+  # QEMU Penryn TUI smoke: the interactive path (opentui dlopen + render)
+  # must not SIGILL on a Penryn-class CPU. script(1) gives the TUI a pty;
+  # timeout 124 means the UI stayed alive (exit 4/132 would be SIGILL).
+  if [ "${NOSIGILL_QEMU_SMOKE:-1}" = "1" ]; then
+    log "qemu-Penryn TUI smoke (SIGILL probe; 124-timeout = alive is PASS)"
+    sudo apt-get install -y -qq --no-install-recommends qemu-user >/dev/null 2>&1 || true
+    if command -v qemu-x86_64 >/dev/null 2>&1; then
+      set +e
+      timeout 60 script -qec "qemu-x86_64 -cpu Penryn '$lin'" /dev/null \
+        </dev/null >"$WORK/qemu-tui.log" 2>&1
+      rc=$?
+      set -e
+      if [ $rc -eq 132 ] || [ $rc -eq 4 ]; then
+        die "qemu Penryn TUI smoke: SIGILL (rc=$rc)"
+      fi
+      echo "qemu Penryn TUI smoke: rc=$rc (no SIGILL)"
+    else
+      echo "qemu-x86_64 unavailable; TUI smoke skipped"
+    fi
+  fi
   df_h
 }
 
@@ -370,7 +401,7 @@ stage_package() {
      sha256sum "$f" > "$f.sha256"
    done)
 
-  cp "$WORK"/isa-*.txt "$WORK"/cmp-*.txt "$out/" 2>/dev/null || true
+  cp "$WORK"/isa-*.txt "$WORK"/cmp-*.txt "$WORK"/embedded-elfs.txt "$WORK"/qemu-tui.log "$out/" 2>/dev/null || true
   cp "$WORK"/build-*.log "$out/" || true
   cp ${REPO_DIR}/patches/*.patch "$out/" || true
   ls -la "$out"
