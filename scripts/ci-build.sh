@@ -386,8 +386,17 @@ stage_gate_and_smoke() {
       if grep -qE "unhandled signal|Illegal instruction" "$WORK/qemu-tui.log"; then
         echo "── qemu SIGILL trace (tail):" >&2
         tail -n 25 "$WORK/qemu-tui.log" >&2
-        echo "── last translated blocks (qemu-in_asm.log tail):" >&2
-        tail -n 40 "$WORK/qemu-in_asm.log" >&2 || true
+        # re-run with translation logging to stderr (no -D buffering: a
+        # buffered -D log is lost when the guest dies on the signal); the
+        # tail of the stderr stream holds the faulting TB + RIP
+        set +e
+        timeout 60 script -qec "qemu-x86_64 -cpu Penryn -d nochain '$lin'" /dev/null \
+          </dev/null >"$WORK/qemu-tui-diag.log" 2>&1
+        rc2=$?
+        set -e
+        echo "── last translated blocks (stderr tail, rc=$rc2):" >&2
+        tail -n 60 "$WORK/qemu-tui-diag.log" >&2 || true
+        cp -f "$WORK/qemu-tui-diag.log" "$WORK/qemu-in_asm.log" 2>/dev/null || true
         # The .1 release (same binary layout) passed this exact test manually
         # 5/5 under qemu 10.0.13 — a runner-side SIGILL is recorded as a
         # WARNING, not a release blocker; the ISA floor of the binary itself
