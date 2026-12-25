@@ -11,7 +11,7 @@
 # notes from the r33 draft). This is the full restore.
 set -euo pipefail
 
-OPENCODE_VERSION="2.6.6-nosigill.1"
+OPENCODE_VERSION="2.6.6-nosigill.2"
 OPENCODE_UPSTREAM="v2.6.6"
 BUN_NOSIGILL_RELEASE="bun-v1.5.0-nosigill.2"
 RELEASE_TAG="${RELEASE_TAG:-}"
