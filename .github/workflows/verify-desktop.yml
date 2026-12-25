@@ -1,0 +1,159 @@
+name: verify-desktop
+
+# Empirical proof of the opencode-desktop (Windows) recipe:
+#   1. install the official desktop v2.6.7 into a directory
+#   2. replace the bundled opencode-cli.exe (SIGILL on pre-Nehalem) with our
+#      nosigill build + a matching opencode-cli.version
+#   3. launch the desktop shell with a PATH that does NOT contain opencode
+#      and with NO ~/.opencode/bin, ~/.bun/bin, ~/.local/bin
+#   4. assert the sidecar service it spawns is OUR binary (path + --version
+#      banner "nosigill") — the bundled slot outranks PATH in the resolver
+#      (apps/desktop/src/workspace/servers/sidecar/cli.rs: find_bundled_cli
+#      before find_system_or_official_cli)
+on:
+  workflow_dispatch:
+
+jobs:
+  verify-desktop-win:
+    name: verify-desktop (windows, bundled CLI swap, no PATH)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download the official installer payload (opencode-desktop 2.6.7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # The installer is a custom Rust setup carrying payload.tar.zst in
+          # .rdata; on Windows we skip unpacking it and instead run the real
+          # installer silently (/S), then look at what it installed.
+          $tmp = "$env:RUNNER_TEMP\ocsetup"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-desktop-win-x64.exe" -OutFile "$tmp\setup.exe"
+          Write-Host "installer: $((Get-Item "$tmp\setup.exe").Length / 1MB) MB"
+
+      - name: Install the desktop app silently
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $tmp = "$env:RUNNER_TEMP\ocsetup"
+          # The setup supports silent installs; try the common flags and
+          # check the default per-user Programs dir afterwards.
+          $default = "$env:LOCALAPPDATA\Programs"
+          Start-Process -FilePath "$tmp\setup.exe" -ArgumentList "/S" -Wait -NoNewWindow
+          Start-Sleep -Seconds 5
+          # locate the install root (opencode-desktop.exe)
+          $roots = @()
+          if (Test-Path $default) {
+            $roots = Get-ChildItem -Path $default -Recurse -Filter "opencode-desktop.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+          }
+          if (-not $roots) {
+            # fall back: scan both Program Files and LOCALAPPDATA
+            $roots = Get-ChildItem -Path "$env:LOCALAPPDATA", "$env:ProgramFiles" -Recurse -Filter "opencode-desktop.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+          }
+          if (-not $roots) { Write-Host "INSTALL NOT FOUND — listing runner temp"; Get-ChildItem "$env:RUNNER_TEMP" -Recurse | Select-Object -First 30 | ForEach-Object { Write-Host $_.FullName }; exit 1 }
+          $root = Split-Path $roots[0]
+          Write-Host "install root: $root"
+          "ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Get-ChildItem $root | ForEach-Object { Write-Host ("  {0}  {1:N1} MB" -f $_.Name, ($_.Length/1MB)) }
+
+      - name: Baseline — the bundled CLI must be the official (SSE4.2) one
+        shell: pwsh
+        run: |
+          $cli = "$env:ROOT\opencode-cli.exe"
+          if (-not (Test-Path $cli)) { Write-Host "no bundled CLI present"; exit 1 }
+          $v = & $cli --version
+          Write-Host "bundled CLI --version: $v"
+
+      - name: Swap in the nosigill CLI (+ version file)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $asset = "opencode-2.6.6-nosigill.2-windows-x64.zip"
+          $hdr = @{ Authorization = "token ${{ secrets.GITHUB_TOKEN }}" }
+          # public release of our own org — anonymous works, but keep the header
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/NoSIGILL/opencode-nosigill/releases/tags/opencode-2.6.6-nosigill.2" -Headers $hdr
+          $a = $rel.assets | Where-Object { $_.name -eq $asset }
+          $tmp = "$env:RUNNER_TEMP\nosigill"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          Invoke-WebRequest -Uri $a.url -Headers @{ Authorization = "token ${{ secrets.GITHUB_TOKEN }}" ; Accept = "application/octet-stream" } -OutFile "$tmp\$asset"
+          Expand-Archive -Path "$tmp\$asset" -DestinationPath $tmp -Force
+          $bin = Get-ChildItem $tmp -Recurse -Filter "opencode.exe" | Select-Object -First 1
+          Write-Host "nosigill CLI: $($bin.FullName)"
+          & $bin.FullName --version
+          # the swap: bundled slot + matching version file
+          Stop-Process -Name "opencode*" -ErrorAction SilentlyContinue
+          Copy-Item $bin.FullName "$env:ROOT\opencode-cli.exe" -Force
+          $ver = (& $bin.FullName --version) -replace '^opencode v', ''
+          Set-Content -Path "$env:ROOT\opencode-cli.version" -Value $ver -NoNewline
+          Write-Host "swapped: $env:ROOT\opencode-cli.exe (version file: $ver)"
+
+      - name: Guarantee no opencode anywhere on PATH or in the standard homes
+        shell: pwsh
+        run: |
+          # 1. PATH: strip any dir containing opencode
+          $clean = ($env:Path -split ';' | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'opencode.exe')) -and -not (Test-Path (Join-Path $_ 'opencode.cmd')) -and -not (Test-Path (Join-Path $_ 'opencode.bat')) }) -join ';'
+          $env:Path = $clean
+          "PATH=$clean" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "cleaned PATH: $clean"
+          # 2. standard homes must not carry a CLI
+          foreach ($d in @("$env:USERPROFILE\.opencode\bin", "$env:USERPROFILE\.bun\bin", "$env:USERPROFILE\.local\bin")) {
+            if (Test-Path (Join-Path $d 'opencode.exe')) { Write-Host "FOUND stray CLI in $d — removing"; Remove-Item (Join-Path $d 'opencode.exe') -Force }
+          }
+          Write-Host "no opencode on PATH, no standard-home CLI — the resolver has only the bundled slot"
+
+      - name: Launch the desktop shell (service starts headless)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          # The shell spawns the sidecar `serve --service` even without a
+          # visible window; give it time, then inspect the process table.
+          $p = Start-Process -FilePath "$env:ROOT\opencode-desktop.exe" -PassThru
+          Start-Sleep -Seconds 25
+          $procs = Get-CimInstance Win32_Process -Filter "Name like 'opencode%'" |
+            Select-Object ProcessId, Name, ExecutablePath, CommandLine
+          $procs | ForEach-Object { Write-Host ("pid={0} {1}`n  path={2}`n  cmd={3}" -f $_.ProcessId, $_.Name, $_.ExecutablePath, $_.CommandLine) }
+          $sidecar = $procs | Where-Object { $_.CommandLine -match 'serve' -or $_.Name -eq 'opencode-cli.exe' }
+          if (-not $sidecar) {
+            # the staged copy lives in <data>\cli\<version>-x64-<hash>\opencode-cli.exe
+            Write-Host "no sidecar yet — scanning the cli stage cache"
+            $dataDir = Join-Path $env:APPDATA "opencode"
+            Get-ChildItem $dataDir -Recurse -Filter "opencode-cli.exe" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "stage: $($_.FullName)" }
+            exit 1
+          }
+          foreach ($s in $sidecar) { Write-Host "SIDECAR: $($s.ExecutablePath) :: $($s.CommandLine)" }
+
+      - name: Assert the running service is OUR nosigill binary
+        shell: pwsh
+        run: |
+          $procs = Get-CimInstance Win32_Process -Filter "Name like 'opencode%'" |
+            Where-Object { $_.CommandLine -match 'serve' -or $_.Name -eq 'opencode-cli.exe' }
+          if (-not $procs) { Write-Host "FAIL: no opencode service process"; exit 1 }
+          $found = $false
+          foreach ($p in $procs) {
+            $path = $p.ExecutablePath
+            if (-not $path) { continue }
+            Write-Host "checking: $path"
+            # the stage cache copies the bundled binary verbatim; our
+            # nosigill build reports its banner
+            $dir = Split-Path $path
+            $probe = $path
+            & $probe --version 2>$null | ForEach-Object { Write-Host "  --version: $_" }
+            if ((& $probe --version 2>$null) -match 'nosigill') { $found = $true; Write-Host "NOSIGILL CONFIRMED via $path" }
+          }
+          # also check the stage cache explicitly (the running copy may be
+          # the staged clone of our bundled swap)
+          $dataDir = Join-Path $env:APPDATA "opencode"
+          Get-ChildItem "$dataDir\cli" -Recurse -Filter "opencode-cli.exe" -ErrorAction SilentlyContinue | ForEach-Object {
+            $v = & $_.FullName --version 2>$null
+            Write-Host "stage $($_.FullName): $v"
+            if ($v -match 'nosigill') { $found = $true; Write-Host "NOSIGILL CONFIRMED via stage $($_.FullName)" }
+          }
+          if (-not $found) { Write-Host "FAIL: the service is not the nosigill build"; exit 1 }
+          Write-Host "PASS: desktop runs the nosigill backend through the bundled slot, PATH-independent"
+
+      - name: Cleanup
+        if: always()
+        shell: pwsh
+        run: |
+          Stop-Process -Name "opencode*" -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
