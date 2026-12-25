@@ -51,10 +51,37 @@ jobs:
                   size = struct.unpack_from("<I", data, s + 16)[0]
           end = ptr + size
           import zstandard as zstd
+          # find the REAL payload frame: scan .rdata for zstd magic and take
+          # the first offset that decompresses >1MB cleanly
+          magic = b"\x28\xb5\x2f\xfd"
+          best_off = None
+          o = ptr
+          while True:
+              o = data.find(magic, o, end)
+              if o == -1:
+                  break
+              try:
+                  dctx = zstd.ZstdDecompressor()
+                  r = dctx.stream_reader(io.BytesIO(data[o:end]), read_across_frames=False)
+                  got = 0
+                  while got < 4 * 1024 * 1024:
+                      c = r.read(1024 * 1024)
+                      if not c:
+                          break
+                      got += len(c)
+                  if got >= 1024 * 1024:
+                      best_off = o
+                      break
+              except Exception:
+                  pass
+              o += 1
+          if best_off is None:
+              sys.exit("no valid zstd payload frame found in .rdata")
+          print(f"payload frame at 0x{best_off:x}")
           dctx = zstd.ZstdDecompressor()
           dobj = dctx.decompressobj()
           out = bytearray()
-          src = data[ptr:end]
+          src = data[best_off:end]
           CH = 1024 * 1024
           for i in range(0, len(src), CH):
               try:
