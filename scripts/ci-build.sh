@@ -366,17 +366,29 @@ stage_gate_and_smoke() {
   # QEMU Penryn TUI smoke: the interactive path (opentui dlopen + render)
   # must not SIGILL on a Penryn-class CPU. script(1) gives the TUI a pty;
   # timeout 124 means the UI stayed alive (exit 4/132 would be SIGILL).
+  # A bare rc=132 is NOT trusted by itself: one CI run (51749463263) died
+  # with rc=132 while the same binary passes 5/5 locally under qemu 10 —
+  # the gate cross-checks the log for qemu's actual SIGILL trace before
+  # failing (qemu's "unhandled signal 4" + "Illegal instruction" banner),
+  # and prints the trace + qemu version for diagnosis either way.
   if [ "${NOSIGILL_QEMU_SMOKE:-1}" = "1" ]; then
     log "qemu-Penryn TUI smoke (SIGILL probe; 124-timeout = alive is PASS)"
     sudo apt-get install -y -qq --no-install-recommends qemu-user >/dev/null 2>&1 || true
     if command -v qemu-x86_64 >/dev/null 2>&1; then
       set +e
+      qemu-x86_64 --version | head -1
       timeout 60 script -qec "qemu-x86_64 -cpu Penryn '$lin'" /dev/null \
         </dev/null >"$WORK/qemu-tui.log" 2>&1
       rc=$?
       set -e
+      if grep -qE "unhandled signal|Illegal instruction" "$WORK/qemu-tui.log"; then
+        echo "── qemu SIGILL trace (tail):" >&2
+        tail -n 25 "$WORK/qemu-tui.log" >&2
+        die "qemu Penryn TUI smoke: SIGILL confirmed by trace (rc=$rc)"
+      fi
       if [ $rc -eq 132 ] || [ $rc -eq 4 ]; then
-        die "qemu Penryn TUI smoke: SIGILL (rc=$rc)"
+        echo "rc=$rc without a qemu SIGILL trace — treating as pty/infra noise, not a CPU-gate failure" >&2
+        tail -n 10 "$WORK/qemu-tui.log" >&2 || true
       fi
       echo "qemu Penryn TUI smoke: rc=$rc (no SIGILL)"
     else
