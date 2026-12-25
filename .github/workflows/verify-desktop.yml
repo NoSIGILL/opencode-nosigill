@@ -19,40 +19,63 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - name: Download the official installer payload (opencode-desktop 2.6.7)
+      - name: Unpack the official installer payload (carve + zstd + tar)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          # The installer is a custom Rust setup carrying payload.tar.zst in
-          # .rdata; on Windows we skip unpacking it and instead run the real
-          # installer silently (/S), then look at what it installed.
+          # The installer is a custom Rust setup (apps/installer) carrying the
+          # release payload.tar.zst verbatim inside .rdata. Running the GUI
+          # setup headless is unreliable; carve the payload instead — same
+          # method verified locally (Linux session): locate the zstd frame,
+          # stream-decompress, untar.
           $tmp = "$env:RUNNER_TEMP\ocsetup"
           New-Item -ItemType Directory -Force -Path $tmp | Out-Null
           Invoke-WebRequest -Uri "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-desktop-win-x64.exe" -OutFile "$tmp\setup.exe"
           Write-Host "installer: $((Get-Item "$tmp\setup.exe").Length / 1MB) MB"
-
-      - name: Install the desktop app silently
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Continue"
-          $tmp = "$env:RUNNER_TEMP\ocsetup"
-          # The setup supports silent installs; try the common flags and
-          # check the default per-user Programs dir afterwards.
-          $default = "$env:LOCALAPPDATA\Programs"
-          Start-Process -FilePath "$tmp\setup.exe" -ArgumentList "/S" -Wait -NoNewWindow
-          Start-Sleep -Seconds 5
-          # locate the install root (opencode-desktop.exe)
-          $roots = @()
-          if (Test-Path $default) {
-            $roots = Get-ChildItem -Path $default -Recurse -Filter "opencode-desktop.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
-          }
-          if (-not $roots) {
-            # fall back: scan both Program Files and LOCALAPPDATA
-            $roots = Get-ChildItem -Path "$env:LOCALAPPDATA", "$env:ProgramFiles" -Recurse -Filter "opencode-desktop.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
-          }
-          if (-not $roots) { Write-Host "INSTALL NOT FOUND — listing runner temp"; Get-ChildItem "$env:RUNNER_TEMP" -Recurse | Select-Object -First 30 | ForEach-Object { Write-Host $_.FullName }; exit 1 }
-          $root = Split-Path $roots[0]
-          Write-Host "install root: $root"
+          # python + zstandard for the carve
+          pip install --quiet zstandard
+          $py = @'
+          import struct, sys, io, tarfile, os
+          EXE = os.environ["SETUP_EXE"]
+          OUT = os.environ["OUT_DIR"]
+          data = open(EXE, "rb").read()
+          e_lfanew = struct.unpack_from("<I", data, 0x3C)[0]
+          nsec = struct.unpack_from("<H", data, e_lfanew + 6)[0]
+          opt_size = struct.unpack_from("<H", data, e_lfanew + 20)[0]
+          sec0 = e_lfanew + 24 + opt_size
+          ptr = size = None
+          for i in range(nsec):
+              s = sec0 + i * 40
+              if data[s:s+8].rstrip(b"\x00") == b".rdata":
+                  ptr = struct.unpack_from("<I", data, s + 20)[0]
+                  size = struct.unpack_from("<I", data, s + 16)[0]
+          end = ptr + size
+          import zstandard as zstd
+          dctx = zstd.ZstdDecompressor()
+          dobj = dctx.decompressobj()
+          out = bytearray()
+          src = data[ptr:end]
+          CH = 1024 * 1024
+          for i in range(0, len(src), CH):
+              try:
+                  out += dobj.decompress(src[i:i+CH])
+              except Exception as e:
+                  print(f"frame stopped at {i}: {e}", file=sys.stderr)
+                  break
+          print(f"decompressed {len(out)/1e6:.1f}MB; head={out[:40]!r}")
+          if not (len(out) > 262 and out[257:262] == b"ustar"):
+              sys.exit("payload is not a tar")
+          t = tarfile.open(fileobj=io.BytesIO(bytes(out)))
+          t.extractall(OUT, filter="data")
+          print("extracted:", sorted(os.listdir(OUT)))
+          '@
+          Set-Content -Path "$tmp\carve.py" -Value $py -Encoding utf8
+          $env:SETUP_EXE = "$tmp\setup.exe"
+          $env:OUT_DIR = "$tmp\install"
+          New-Item -ItemType Directory -Force -Path $env:OUT_DIR | Out-Null
+          python "$tmp\carve.py"
+          $root = $env:OUT_DIR
+          Write-Host "install root (unpacked): $root"
           "ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Get-ChildItem $root | ForEach-Object { Write-Host ("  {0}  {1:N1} MB" -f $_.Name, ($_.Length/1MB)) }
 
