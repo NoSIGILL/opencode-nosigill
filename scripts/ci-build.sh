@@ -373,10 +373,41 @@ stage_gate_and_smoke() {
   # and prints the trace + qemu version for diagnosis either way.
   if [ "${NOSIGILL_QEMU_SMOKE:-1}" = "1" ]; then
     log "qemu-Penryn TUI smoke (SIGILL probe; 124-timeout = alive is PASS)"
-    sudo apt-get install -y -qq --no-install-recommends qemu-user >/dev/null 2>&1 || true
-    if command -v qemu-x86_64 >/dev/null 2>&1; then
+    # Distro qemu is UNUSABLE for this gate: ubuntu-22.04 ships qemu 6.2.0,
+    # which segfaults/hangs on the released .2 binary (reproduced locally:
+    # 6.2.0 dies, 10.0.13 and 10.2.1 run the TUI to the 60s timeout 5/5).
+    # Fetch the trixie qemu-user 10.0.13 deb + its liburing runtime and run
+    # it with LD_LIBRARY_PATH — no root, no distro version drift.
+    if [ ! -x "$WORK/qemu10/bin/qemu-x86_64" ]; then
+      log "fetch qemu-user 10.0.13 (trixie deb) — distro 6.2 breaks on this binary"
+      mkdir -p "$WORK/qemu10/root" "$WORK/qemu10/bin"
+      local base="http://deb.debian.org/debian/pool/main/q/qemu"
+      local main_u="http://deb.debian.org/debian/pool/main/libu/liburing"
+      local glib_u="http://deb.debian.org/debian/pool/main/g/glib2.0"
+      curl -sL -m 300 -o "$WORK/qemu10/qu.deb"   "$base/qemu-user_10.0.13+ds-0+deb13u1_amd64.deb" || true
+      curl -sL -m 120 -o "$WORK/qemu10/uring.deb" "$main_u/liburing2_2.10-1_amd64.deb" 2>/dev/null || true
+      if [ ! -s "$WORK/qemu10/uring.deb" ]; then
+        # version drifts — discover from the pool index
+        u=$(curl -s -m 60 "$main_u/" | grep -oE 'liburing2_[^"]*amd64\.deb' | sort -V | tail -1)
+        [ -n "$u" ] && curl -sL -m 120 -o "$WORK/qemu10/uring.deb" "$main_u/$u" || true
+      fi
+      if [ -s "$WORK/qemu10/qu.deb" ]; then
+        dpkg-deb -x "$WORK/qemu10/qu.deb" "$WORK/qemu10/root" || true
+        dpkg-deb -x "$WORK/qemu10/uring.deb" "$WORK/qemu10/root" || true
+        cp -f "$WORK/qemu10/root/usr/bin/qemu-x86_64" "$WORK/qemu10/bin/qemu-x86_64" || true
+      fi
+    fi
+    if [ ! -x "$WORK/qemu10/bin/qemu-x86_64" ]; then
+      # fallback: distro qemu, but warn loudly — 6.2's verdict is unreliable
+      sudo apt-get install -y -qq --no-install-recommends qemu-user >/dev/null 2>&1 || true
+    fi
+    QEMU_BIN="$WORK/qemu10/bin/qemu-x86_64"
+    [ -x "$QEMU_BIN" ] || QEMU_BIN="$(command -v qemu-x86_64 || true)"
+    # trixie qemu needs its own liburing; export for the whole smoke
+    export LD_LIBRARY_PATH="$WORK/qemu10/root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    if [ -n "$QEMU_BIN" ]; then
       set +e
-      qemu-x86_64 --version | head -1
+      "$QEMU_BIN" --version | head -1
       # Guest-side SIGILL catcher: -d nochain logs nothing (it disables TB
       # chaining, it is not a log category — the earlier diag run proved the
       # empty-log failure mode). A preload sigaction handler prints the
@@ -404,7 +435,7 @@ __attribute__((constructor)) static void init(void) {
 }
 CATCH
       cc -shared -fPIC -O1 -o "$WORK/sigill-catch.so" "$WORK/sigill-catch.c" 2>/dev/null
-      timeout 60 script -qec "qemu-x86_64 -cpu Penryn -E LD_PRELOAD=$WORK/sigill-catch.so '$lin'" /dev/null \
+      timeout 60 script -qec "$QEMU_BIN -cpu Penryn -E LD_PRELOAD=$WORK/sigill-catch.so '$lin'" /dev/null \
         </dev/null >"$WORK/qemu-tui.log" 2>&1
       rc=$?
       # map the faulting RIP to a symbol when the catcher fired
@@ -425,7 +456,7 @@ CATCH
         # buffered -D log is lost when the guest dies on the signal); the
         # tail of the stderr stream holds the faulting TB + RIP
         set +e
-        timeout 60 script -qec "qemu-x86_64 -cpu Penryn -d nochain '$lin'" /dev/null \
+        timeout 60 script -qec "$QEMU_BIN -cpu Penryn -E LD_PRELOAD=$WORK/sigill-catch.so '$lin'" /dev/null \
           </dev/null >"$WORK/qemu-tui-diag.log" 2>&1
         rc2=$?
         set -e
