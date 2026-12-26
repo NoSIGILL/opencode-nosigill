@@ -17,11 +17,22 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
-      - name: Install qemu-user + toolchain
+      - name: Toolchain + the trixie qemu bundle (like ci-build.sh)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends qemu-user gcc
-          qemu-x86_64 --version | head -1
+          sudo apt-get install -y -qq --no-install-recommends gcc
+          mkdir -p "$RUNNER_TEMP/q10/root" "$RUNNER_TEMP/q10/bin"
+          base="http://deb.debian.org/debian/pool/main/q/qemu"
+          curl -sL -m 300 -o "$RUNNER_TEMP/q10/qu.deb" "$base/qemu-user_10.0.13+ds-0+deb13u1_amd64.deb"
+          u=$(curl -s -m 60 "http://deb.debian.org/debian/pool/main/libu/liburing/" | grep -oE 'liburing2_[^"]*amd64\.deb' | sort -V | tail -1)
+          curl -sL -m 120 -o "$RUNNER_TEMP/q10/uring.deb" "http://deb.debian.org/debian/pool/main/libu/liburing/$u"
+          dpkg-deb -x "$RUNNER_TEMP/q10/qu.deb" "$RUNNER_TEMP/q10/root"
+          dpkg-deb -x "$RUNNER_TEMP/q10/uring.deb" "$RUNNER_TEMP/q10/root"
+          cp "$RUNNER_TEMP/q10/root/usr/bin/qemu-x86_64" "$RUNNER_TEMP/q10/bin/"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/q10/root/usr/lib/x86_64-linux-gnu"
+          echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/q10/bin/qemu-x86_64" --version | head -1
+          echo "QEMU_BIN=$RUNNER_TEMP/q10/bin/qemu-x86_64" >> "$GITHUB_ENV"
 
       - name: Download the released 2.6.6-nosigill.2 linux binary
         run: |
@@ -62,7 +73,7 @@ jobs:
       - name: Run the RELEASE binary under qemu-Penryn (no pty)
         run: |
           set +e
-          timeout 60 qemu-x86_64 -cpu Penryn \
+          timeout 60 $QEMU_BIN -cpu Penryn \
             -E LD_PRELOAD=$RUNNER_TEMP/sigill-catch.so \
             "$RUNNER_TEMP/rel/opencode" < /dev/null > "$RUNNER_TEMP/q1.log" 2>&1
           rc=$?
@@ -83,7 +94,7 @@ jobs:
       - name: Run the RELEASE binary under qemu-Penryn (with pty, like ci-build.sh)
         run: |
           set +e
-          timeout 60 script -qec "qemu-x86_64 -cpu Penryn -E LD_PRELOAD=$RUNNER_TEMP/sigill-catch.so '$RUNNER_TEMP/rel/opencode'" /dev/null \
+          timeout 60 script -qec "$QEMU_BIN -cpu Penryn -E LD_PRELOAD=$RUNNER_TEMP/sigill-catch.so '$RUNNER_TEMP/rel/opencode'" /dev/null \
             < /dev/null > "$RUNNER_TEMP/q2.log" 2>&1
           rc=$?
           set -e
