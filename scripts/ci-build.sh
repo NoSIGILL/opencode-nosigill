@@ -377,11 +377,46 @@ stage_gate_and_smoke() {
     if command -v qemu-x86_64 >/dev/null 2>&1; then
       set +e
       qemu-x86_64 --version | head -1
-      # -d nochain,int: log the last translated blocks; on SIGILL the tail
-      # shows the faulting instruction + RIP for post-mortem
-      timeout 60 script -qec "qemu-x86_64 -cpu Penryn -d nochain -D $WORK/qemu-in_asm.log '$lin'" /dev/null \
+      # Guest-side SIGILL catcher: -d nochain logs nothing (it disables TB
+      # chaining, it is not a log category — the earlier diag run proved the
+      # empty-log failure mode). A preload sigaction handler prints the
+      # faulting RIP; we map it to a symbol right after.
+      cat >"$WORK/sigill-catch.c" <<'CATCH'
+#define _GNU_SOURCE
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <ucontext.h>
+#include <unistd.h>
+static void handler(int sig, siginfo_t *si, void *uc) {
+  ucontext_t *u = (ucontext_t *)uc;
+  unsigned long rip = u->uc_mcontext.gregs[REG_RIP];
+  char msg[128];
+  int n = snprintf(msg, sizeof msg, "GUEST_SIGILL rip=0x%lx\n", rip);
+  write(2, msg, n);
+  _exit(77);
+}
+__attribute__((constructor)) static void init(void) {
+  struct sigaction sa = {0};
+  sa.sa_sigaction = handler;
+  sa.sa_flags = SA_SIGINFO;
+  sigaction(SIGILL, &sa, 0);
+}
+CATCH
+      cc -shared -fPIC -O1 -o "$WORK/sigill-catch.so" "$WORK/sigill-catch.c" 2>/dev/null
+      timeout 60 script -qec "qemu-x86_64 -cpu Penryn -E LD_PRELOAD=$WORK/sigill-catch.so '$lin'" /dev/null \
         </dev/null >"$WORK/qemu-tui.log" 2>&1
       rc=$?
+      # map the faulting RIP to a symbol when the catcher fired
+      if grep -q GUEST_SIGILL "$WORK/qemu-tui.log"; then
+        rip=$(grep -oE 'rip=0x[0-9a-f]+' "$WORK/qemu-tui.log" | head -1 | cut -d= -f2)
+        echo "::warning::guest SIGILL at $rip — resolving symbol" >&2
+        # static, non-PIE bun binaries: RIP is a file offset for the text base 0
+        ripv=$((rip))
+        sym=$(nm "$lin" 2>/dev/null | sort | awk -v r="$ripv" '$1 != "" && strtonum("0x"$1) <= r { s=$3; a=$1 } END { print s }' 2>/dev/null)
+        echo "nearest symbol: $sym (rip=$rip)" >&2
+        addr2line -f -C -e "$lin" "$rip" 2>/dev/null | head -4 >&2 || true
+      fi
       set -e
       if grep -qE "unhandled signal|Illegal instruction" "$WORK/qemu-tui.log"; then
         echo "── qemu SIGILL trace (tail):" >&2
