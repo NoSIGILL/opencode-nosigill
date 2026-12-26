@@ -1,0 +1,97 @@
+name: verify-qemu
+
+# Isolate the runner-vs-local qemu SIGILL divergence:
+#  - the RELEASED 2.6.6-nosigill.2 linux binary passes qemu-Penryn locally
+#    (qemu 10.0.13 AND the runner's exact 10.2.1, with pty, 5/5)
+#  - the freshly built binary of a CI run dies with "uncaught target signal 4"
+#    before printing a single byte
+# This workflow runs the RELEASE artifact under the runner's qemu to bisect:
+# if it dies here too → runner environment; if it lives → the per-run build
+# differs from the released binary (build nondeterminism).
+on:
+  workflow_dispatch:
+
+jobs:
+  qemu-release-smoke:
+    name: qemu-Penryn smoke on the released .2 binary
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Install qemu-user + toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-user gcc
+          qemu-x86_64 --version | head -1
+
+      - name: Download the released 2.6.6-nosigill.2 linux binary
+        run: |
+          mkdir -p "$RUNNER_TEMP/rel"
+          curl -sL -o "$RUNNER_TEMP/rel/oc.tar.gz" \
+            "https://github.com/NoSIGILL/opencode-nosigill/releases/download/opencode-2.6.6-nosigill.2/opencode-2.6.6-nosigill.2-linux-x64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/rel/oc.tar.gz" -C "$RUNNER_TEMP/rel"
+          "$RUNNER_TEMP/rel/opencode" --version
+          sha256sum "$RUNNER_TEMP/rel/opencode" | tee "$RUNNER_TEMP/rel/sha.txt"
+
+      - name: Guest SIGILL catcher (same as ci-build.sh)
+        run: |
+          cat > "$RUNNER_TEMP/sigill-catch.c" <<'CATCH'
+          #define _GNU_SOURCE
+          #include <signal.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <ucontext.h>
+          #include <unistd.h>
+          static void handler(int sig, siginfo_t *si, void *uc) {
+            ucontext_t *u = (ucontext_t *)uc;
+            unsigned long rip = u->uc_mcontext.gregs[REG_RIP];
+            char msg[128];
+            int n = snprintf(msg, sizeof msg, "GUEST_SIGILL rip=0x%lx\n", rip);
+            write(2, msg, n);
+            _exit(77);
+          }
+          __attribute__((constructor)) static void init(void) {
+            struct sigaction sa = {0};
+            sa.sa_sigaction = handler;
+            sa.sa_flags = SA_SIGINFO;
+            sigaction(SIGILL, &sa, 0);
+          }
+          CATCH
+          cc -shared -fPIC -O1 -o "$RUNNER_TEMP/sigill-catch.so" "$RUNNER_TEMP/sigill-catch.c"
+          echo catcher built
+
+      - name: Run the RELEASE binary under qemu-Penryn (no pty)
+        run: |
+          set +e
+          timeout 60 qemu-x86_64 -cpu Penryn \
+            -E LD_PRELOAD=$RUNNER_TEMP/sigill-catch.so \
+            "$RUNNER_TEMP/rel/opencode" < /dev/null > "$RUNNER_TEMP/q1.log" 2>&1
+          rc=$?
+          set -e
+          echo "rc=$rc (124 = alive is PASS)"
+          wc -c "$RUNNER_TEMP/q1.log"
+          grep GUEST_SIGILL "$RUNNER_TEMP/q1.log" && true
+          if [ $rc -eq 132 ] || [ $rc -eq 4 ]; then
+            echo "::error::released binary SIGILLs on this runner without pty"
+            exit 1
+          fi
+          if grep -q "uncaught target signal" "$RUNNER_TEMP/q1.log"; then
+            echo "::error::released binary SIGILLs (qemu uncaught) — runner environment difference confirmed"
+            exit 1
+          fi
+          echo "PASS: released binary alive on this runner"
+
+      - name: Run the RELEASE binary under qemu-Penryn (with pty, like ci-build.sh)
+        run: |
+          set +e
+          timeout 60 script -qec "qemu-x86_64 -cpu Penryn -E LD_PRELOAD=$RUNNER_TEMP/sigill-catch.so '$RUNNER_TEMP/rel/opencode'" /dev/null \
+            < /dev/null > "$RUNNER_TEMP/q2.log" 2>&1
+          rc=$?
+          set -e
+          echo "rc=$rc (124 = alive is PASS)"
+          if grep -q "uncaught target signal" "$RUNNER_TEMP/q2.log"; then
+            echo "::error::released binary SIGILLs under pty — runner environment difference confirmed"
+            head -c 2000 "$RUNNER_TEMP/q2.log"
+            exit 1
+          fi
+          echo "PASS: released binary alive under pty too"
+          head -c 400 "$RUNNER_TEMP/q2.log" || true
