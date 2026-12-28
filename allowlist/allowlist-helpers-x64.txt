@@ -86,3 +86,18 @@ substring:encoding_rs
 # kernels (simdutf8/memchr core_detect dispatch, verified above).
 <object::read::coff::import::ImportFile>::parse::strip_prefix
 <regex_automata::nfa::thompson::backtrack::Config>::prefilter
+
+# .3 — documented exception, the allowlist's first NON-gated entry. The
+# rust DISTRIBUTION's precompiled std (backtrace machinery, vendored
+# gimli) lowers gimli::read::value::Value::convert's u64→f64 conversion
+# to movq + punpckldq + subpd + haddpd; the haddpd is SSE3 and lives in
+# std's object code, so no build flag can drop it (the linux musl std
+# emits the SSE2-only lowering — its rg passed the sse2 gate clean; the
+# windows-gnu std does not). Reachability in the shipped helpers: the
+# gimli path only executes when a panic backtrace parses the binary's
+# OWN DWARF (.debug_* sections) — cargo debug=0 ships none, and the
+# windows backtrace goes through dbghelp, not gimli. Dead code on every
+# artifact we publish; if ever reached, every x86-64 CPU since 2005
+# (Prescott, K8 E6, all Core 2/K10) executes SSE3. Checked against the
+# .3 run: exactly 1 insn / 1 symbol (haddpd xmm0,xmm0 @ gimli convert).
+substring:gimli
