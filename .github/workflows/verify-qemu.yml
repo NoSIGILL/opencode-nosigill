@@ -10,10 +10,18 @@ name: verify-qemu
 # differs from the released binary (build nondeterminism).
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "release tag to smoke (e.g. opencode-2.6.6-nosigill.3)"
+        required: false
+        default: "opencode-2.6.6-nosigill.3"
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag || 'opencode-2.6.6-nosigill.3' }}
 
 jobs:
   qemu-release-smoke:
-    name: qemu-Penryn smoke on the released .2 binary
+    name: qemu-Penryn smoke on the released binary (${{ github.event.inputs.release_tag }})
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
@@ -34,11 +42,11 @@ jobs:
           "$RUNNER_TEMP/q10/bin/qemu-x86_64" --version | head -1
           echo "QEMU_BIN=$RUNNER_TEMP/q10/bin/qemu-x86_64" >> "$GITHUB_ENV"
 
-      - name: Download the released 2.6.6-nosigill.2 linux binary
+      - name: Download the released linux binary ($RELEASE_TAG)
         run: |
           mkdir -p "$RUNNER_TEMP/rel"
           curl -sL -o "$RUNNER_TEMP/rel/oc.tar.gz" \
-            "https://github.com/NoSIGILL/opencode-nosigill/releases/download/opencode-2.6.6-nosigill.2/opencode-2.6.6-nosigill.2-linux-x64.tar.gz"
+            "https://github.com/NoSIGILL/opencode-nosigill/releases/download/${RELEASE_TAG}/opencode-${RELEASE_TAG}-linux-x64.tar.gz"
           tar -xzf "$RUNNER_TEMP/rel/oc.tar.gz" -C "$RUNNER_TEMP/rel"
           "$RUNNER_TEMP/rel/opencode" --version
           sha256sum "$RUNNER_TEMP/rel/opencode" | tee "$RUNNER_TEMP/rel/sha.txt"
