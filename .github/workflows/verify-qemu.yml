@@ -42,12 +42,15 @@ jobs:
           "$RUNNER_TEMP/q10/bin/qemu-x86_64" --version | head -1
           echo "QEMU_BIN=$RUNNER_TEMP/q10/bin/qemu-x86_64" >> "$GITHUB_ENV"
 
-      - name: Download the released linux binary ($RELEASE_TAG)
+      - name: Download the released linux binary (${{ github.event.inputs.release_tag }})
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/rel"
-          curl -fL --retry 5 --retry-delay 3 --retry-all-errors -m 600 \
-            -o "$RUNNER_TEMP/rel/oc.tar.gz" \
-            "https://github.com/NoSIGILL/opencode-nosigill/releases/download/${RELEASE_TAG}/opencode-${RELEASE_TAG}-linux-x64.tar.gz"
+          # authenticated gh download: unauthenticated asset URLs can 404
+          # on the edge minutes after a fresh release (seen for .3)
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "opencode-*-linux-x64.tar.gz" --output "$RUNNER_TEMP/rel/oc.tar.gz"
           test -s "$RUNNER_TEMP/rel/oc.tar.gz" && gzip -t "$RUNNER_TEMP/rel/oc.tar.gz"
           tar -xzf "$RUNNER_TEMP/rel/oc.tar.gz" -C "$RUNNER_TEMP/rel"
           "$RUNNER_TEMP/rel/opencode" --version
