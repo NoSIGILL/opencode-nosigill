@@ -45,8 +45,10 @@ jobs:
       - name: Download the released linux binary ($RELEASE_TAG)
         run: |
           mkdir -p "$RUNNER_TEMP/rel"
-          curl -sL -o "$RUNNER_TEMP/rel/oc.tar.gz" \
+          curl -fL --retry 5 --retry-delay 3 --retry-all-errors -m 600 \
+            -o "$RUNNER_TEMP/rel/oc.tar.gz" \
             "https://github.com/NoSIGILL/opencode-nosigill/releases/download/${RELEASE_TAG}/opencode-${RELEASE_TAG}-linux-x64.tar.gz"
+          test -s "$RUNNER_TEMP/rel/oc.tar.gz" && gzip -t "$RUNNER_TEMP/rel/oc.tar.gz"
           tar -xzf "$RUNNER_TEMP/rel/oc.tar.gz" -C "$RUNNER_TEMP/rel"
           "$RUNNER_TEMP/rel/opencode" --version
           sha256sum "$RUNNER_TEMP/rel/opencode" | tee "$RUNNER_TEMP/rel/sha.txt"
