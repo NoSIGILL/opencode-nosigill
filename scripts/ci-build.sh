@@ -22,7 +22,7 @@ set -euo pipefail
 
 OPENCODE_REF="${OPENCODE_REF:-v2.6.6}"
 OPENCODE_SHA256="fa288235fea6b2f9c3d0dd0247ce2fec169098383017a6c1ef7fb341f4060372"
-OPENCODE_VERSION="2.6.6-nosigill.2"
+OPENCODE_VERSION="2.6.6-nosigill.3"
 OPENCODE_CHANNEL="nosigill"
 RIPGREP_VERSION="16.0.0"
 RIPGREP_SHA256="17e7a1a0db80ed9618a0963c7ae4aecb8fce25c70cf7ebed514daf2b38a0d153"
@@ -36,6 +36,11 @@ WATCHER_SHA256="8bb27ecefefeb88b6eac5358d554a93a932e4ae8518f19759c836c9c03fdb9ea
 NODE_HEADERS_VERSION="v22.14.0"
 NODE_HEADERS_SHA256="715aedf641a024efdeeccd545ce4acdc4759155e08c32efdfe9069921fcfa86b"
 NODE_ADDON_API_SHA256="88ae03891aeb7d511f1e99f74274af146031395607991ce1d196c9666bcd6dce"
+# the official opentui win32 native library, embedded as-is since .3
+# (the .2 windows build shipped a 4-byte "STUB" placeholder instead and
+# the TUI died on dlopen — see the stage_workspace comment)
+OPENTUI_VERSION="0.9.18"
+OPENTUI_WIN32_TGZ_SHA256="4351240f10c8f95081b7e0ec1057568433853d446a17bbaace6132a4bdd29edd"
 
 WORK="${WORK:-$PWD/.nosigill}"
 REPO_DIR="${REPO_DIR:-$PWD}"
@@ -227,19 +232,50 @@ stage_workspace() {
 }
 WPKG
 
-  # JS-only stubs for the @opentui/core native packages: the prebuilts ship
-  # AVX2-compiled DLLs/SOs (opentui.dll ~43k AVX insns, libopentui.so ~38k),
-  # and the win32 package cannot even be resolved on a linux host. With the
-  # stub in place the chunk's import("@opentui/core-<os>-x64") resolves to a
-  # 5-byte placeholder file; its dlopen fails at runtime and getOpenTUI
-  # reports "not supported" (the same degradation as an unsupported
-  # platform). Patching the chunk itself (r25-r29) made bun 1.5 exit
-  # silently after the build, without writing the compiled binary.
-  log "pre-place the JS-only @opentui/core native stubs (win32 + linux)"
+  # @opentui/core native packages for the cross build. The chunk's
+  # import("@opentui/core-<os>-x64") resolves through node_modules; on a
+  # linux host the win32 package is never installed (os-filtered optional
+  # dep, and the CLI build runs with --skip-install), so a package dir must
+  # exist at the root or Bun.build dies. Patching the chunk itself (r25-r29)
+  # made bun 1.5 exit silently after the build, without writing the compiled
+  # binary — the package-dir route stays.
+  #
+  # .3 fix: the win32 dir now carries the REAL official opentui.dll from the
+  # pinned npm tarball, not the 4-byte "STUB" placeholder the .2 build
+  # shipped. The placeholder was fatal, not graceful: @opentui/core 0.9.18
+  # treats a dlopen failure of a RESOLVED library path as fatal
+  # ("Failed to initialize OpenTUI render library: ... error code 193" —
+  # extracted by bun to bun-temp, LoadLibrary rejects a 4-byte non-PE), so
+  # the .2 windows TUI could never start; only a MISSING library path
+  # degrades to "not supported". The linux target never hit this: the
+  # bundler resolves the real @opentui/core-linux-x64 from the install
+  # store before the root-level stub, so the real 9MB libopentui.so is
+  # embedded there (embedded-elfs.txt, TUI verified under qemu-Penryn).
+  #
+  # The official dll's ~43k AVX insns are runtime-gated kernels
+  # (webp/ffmpeg, CPUID-dispatched — the same status the linux .so has had
+  # since .1); they do not execute on a pre-Haswell CPU, and the
+  # qemu-Penryn TUI smoke exercises the dlopen + render path.
+  log "pre-place the @opentui/core native package stubs (win32 + linux)"
   for os in win32 linux; do
     local odir="$src/node_modules/@opentui/core-$os-x64"
     mkdir -p "$odir"
-    printf 'STUB' > "$odir/opentui.dll"
+    if [ "$os" = "win32" ]; then
+      # the REAL official native library, byte-pinned from npm
+      local otui_tgz="$WORK/opentui-core-win32-x64-$OPENTUI_VERSION.tgz"
+      [ -f "$otui_tgz" ] || curl -fsSL --retry 5 -o "$otui_tgz" \
+        "https://registry.npmjs.org/@opentui/core-win32-x64/-/core-win32-x64-$OPENTUI_VERSION.tgz" \
+        || die "opentui win32 native tarball download failed"
+      echo "$OPENTUI_WIN32_TGZ_SHA256  $otui_tgz" | sha256sum --check --quiet \
+        || die "opentui win32 tarball checksum mismatch"
+      tar -xzf "$otui_tgz" -C "$odir" --strip-components=1 package/opentui.dll \
+        || die "opentui.dll extraction failed"
+      ls -la "$odir/opentui.dll"
+    else
+      # linux: never consulted (the real store package wins resolution);
+      # kept only so the package exists if resolution ever changes
+      printf 'STUB' > "$odir/opentui.dll"
+    fi
     cat > "$odir/package.json" <<OPKG
 {
   "name": "@opentui/core-$os-x64",
@@ -311,8 +347,9 @@ stage_build() {
   export BUN_COMPILE_EXECUTABLE_PATH="$WORK/bun-linux/bun"
   export OPENCODE_NO_IROH=1
   # fff: the prebuilts are AVX2-compiled; the build.ts plugin stubs the
-  # binding out and FileSystemSearch degrades to ripgrep. (opentui is
-  # stubbed by the pre-placed JS-only packages, not by an env var)
+  # binding out and FileSystemSearch degrades to ripgrep. (opentui's
+  # native dll ships as the official prebuilt via the pre-placed
+  # packages — not by an env var)
   export OPENCODE_NO_FFF=1
   export OPENCODE_PTY_BIN_LINUX_X64="$pty_linux"
   export OPENCODE_PTY_BIN_WINDOWS_X64="$pty_win"

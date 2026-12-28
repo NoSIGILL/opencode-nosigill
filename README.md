@@ -57,6 +57,7 @@ OpenCode для процессоров без SSE4.2/AVX. OpenCode — AI-аге
 - Compile-шаблон — bun-nosigill 1.5.0 (SSE2) вместо официальных Bun 1.4.4 (Nehalem/AVX2); hook `BUN_COMPILE_EXECUTABLE_PATH` по образцу hardware-проверенного рецепта [opencode-core2](https://github.com/JoeJoeflyn/opencode-core2) (Penryn, Alpine).
 - Версия/канал: `OPENCODE_VERSION=2.6.6-nosigill.1`, `OPENCODE_CHANNEL=nosigill` — чтобы апдейтер не предлагал официальные сборки с SSE4.2.
 - Пол не может «расползтись» при компиляции: exec-секции бинаря побайтно сравниваются с гейтнутым шаблоном (`tools/cmp_exec_sections.py`) — байткод и ассеты аппендятся как данные, нового машинного кода `--compile` не порождает.
+- Нативка TUI: официальный `opentui.dll` / `libopentui.so` 0.9.18 встраивается как есть. Его ~40k AVX-инструкций — рантайм-диспатчитые ядра webp/ffmpeg (CPUID-гейт, на pre-Haswell не исполняются), ядро отрисовки — baseline; отрисовка проверена qemu-Penryn. В .2 windows-сборка ошибочно содержала 4-байтовую заглушку вместо dll (TUI падал «Failed to initialize OpenTUI render library … error code 193») — исправлено в .3.
 
 ## Проверка каждого релиза
 

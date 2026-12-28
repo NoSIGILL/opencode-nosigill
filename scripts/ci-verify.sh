@@ -11,7 +11,7 @@
 # notes from the r33 draft). This is the full restore.
 set -euo pipefail
 
-OPENCODE_VERSION="2.6.6-nosigill.2"
+OPENCODE_VERSION="2.6.6-nosigill.3"
 OPENCODE_UPSTREAM="v2.6.6"
 BUN_NOSIGILL_RELEASE="bun-v1.5.0-nosigill.2"
 RELEASE_TAG="${RELEASE_TAG:-}"
@@ -69,7 +69,14 @@ Linux/Windows). Исполняемые секции скомпилированн
   без него каждая интерактивная сессия агента/шелла падала на первом
   же запуске;
 * **ripgrep 16.0.0** из исходников (официальный релизный бинарь требует
-  AVX2) — встроенный движок поиска файлов.
+  AVX2) — встроенный движок поиска файлов;
+* **нативка TUI (opentui)** — официальный prebuilt \`opentui.dll\` /
+  \`libopentui.so\` 0.9.18, как в апстриме. Его ~40k AVX-инструкций —
+  рантайм-диспатчитые ядра webp/ffmpeg (CPUID-гейт: на pre-Haswell не
+  исполняются), само ядро отрисовки — baseline; qemu-Penryn TUI-smoke
+  подтверждает dlopen + отрисовку. В .2 windows-сборка вместо dll
+  содержала 4-байтовую заглушку сборки — TUI падал с «Failed to
+  initialize OpenTUI render library … error code 193»; в .3 исправлено.
 
 Статус QEMU-Penryn TUI-smoke этого прогона — см. \`qemu-tui.log\` в
 ассетах (при SIGILL на раннере: ручная проверка того же бинаря 5/5 PASS
@@ -90,6 +97,8 @@ $OPENCODE_UPSTREAM.
   bun-шаблону (отчёты \`cmp-*.txt\`)
 * Смок \`--version\` / \`--help\` на собирающей машине и нативно на
   Windows-раннере
+* TUI-смок под qemu-Penryn (dlopen opentui + отрисовка): лог
+  \`qemu-tui.log\` в ассетах релиза
 
 ## Файлы
 
