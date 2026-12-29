@@ -83,3 +83,12 @@ patches/      — патч opencode: локальный рантайм, откл
 tools/        — ISA-сканеры (ELF capstone; PE) + гейт идентичности exec-секций
 scripts/      — этапы CI-сборки и верификации/релиза
 ```
+
+## opencode-desktop (Windows) с nosigill-бэкендом
+
+Официальный desktop (Rune) сам работает на старых CPU — падает только его
+bundled-CLI. Подмена bundled-слота (он приоритетнее PATH) даёт гарантированный
+nosigill-бэкенд без PATH: рецепт и автоскрипт — в
+[desktop/](desktop/README.md) (`Install-NosigillBackend.ps1`; эмпирически
+проверено на windows-раннере, run 51806359933 — sidecar стартует из стейджа
+нашего бинаря при полностью очищенном PATH).
