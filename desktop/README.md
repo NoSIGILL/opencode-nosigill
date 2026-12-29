@@ -36,6 +36,15 @@
 * Автоскрипт [`Install-NosigillBackend.ps1`](Install-NosigillBackend.ps1)
   скачивает указанный релиз сам (по умолчанию .3).
 
+## Windows — portable-комплект (без установщика)
+
+В релизе есть **[opencode-desktop-2.6.7-portable-win-x64.zip](https://github.com/NoSIGILL/opencode-nosigill/releases/download/opencode-2.6.6-nosigill/opencode-desktop-2.6.7-portable-win-x64.zip)**
+(~212 MB): распакованный официальный payload 2.6.7 (шелл без изменений)
+с уже подменённым bundled-CLI на `2.6.6-nosigill.3` + `opencode-cli.version`
+и README. Распаковать весь каталог в `%LOCALAPPDATA%\Programs\opencode`
+(или куда угодно) и запустить `opencode-desktop.exe` — резолвер найдёт наш
+CLI рядом с собой. Для тех, кто не хочет ставить официальный установщик.
+
 ## Windows — автоматически
 
 ```powershell
